@@ -1,0 +1,20 @@
+# secrets
+.env
+
+# database
+*.db
+*.db-journal
+*.db-wal
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# editors / os
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

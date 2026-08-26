@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{{ symbol }} history - Stock Options Insights{% endblock %}
+
+{% block body %}
+<section class="stack">
+  <div class="page-head">
+    <h1>{{ symbol }} history</h1>
+    <p class="muted">Contracts that have left the active board, with what actually happened.
+      This is the archive - open it before the next cycle to see how the last one went.</p>
+  </div>
+
+  <p><a href="/chart?symbol={{ symbol }}">View the {{ symbol }} chart &rarr;</a></p>
+
+  {% if open_calls %}
+    <h2>Currently open</h2>
+    <ul class="calls">
+      {% for c in open_calls %}
+        <li><a href="/r/{{ c['id'] }}">
+          ${{ '%.2f'|format(c['strike']) }} put &middot; {{ c['premium'] | money }}
+          &middot; expires {{ c['expiry'] }} &middot; {{ c['guru_name'] }}
+        </a></li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  <h2>Settled</h2>
+  {% if not rows %}
+    <p class="muted">Nothing has settled for {{ symbol }} yet.</p>
+  {% else %}
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Expiry</th><th>Strike</th><th>Premium</th><th>Close</th>
+          <th>Result</th><th>Net</th><th>On collateral</th><th>Guru</th><th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+          {% set r = row.rec %}{% set o = row.outcome %}
+          <tr>
+            <td>{{ r["expiry"] }}</td>
+            <td>${{ '%.2f'|format(r["strike"]) }}</td>
+            <td>{{ r["premium"] | money }}</td>
+            <td>{{ r["settle_price"] | money }}</td>
+            <td><span class="status status-{{ r['status'] }}">{{ r["status"].replace("_", " ") }}</span></td>
+            <td class="{{ 'neg' if o.net < 0 else 'pos' }}">{{ o.net | money }}</td>
+            <td>{{ o.return_on_collateral | pct(2) }}</td>
+            <td>{{ r["guru_name"] }}</td>
+            <td><a href="/r/{{ r['id'] }}">open</a></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="hint">Hypothetical results. Commissions, taxes and slippage are excluded.</p>
+  {% endif %}
+</section>
+{% endblock %}

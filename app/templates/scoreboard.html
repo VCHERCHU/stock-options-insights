@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Scoreboard - Stock Options Insights{% endblock %}
+
+{% block body %}
+<section class="stack">
+  <div class="page-head">
+    <h1>Scoreboard</h1>
+    <p class="muted">Settled calls per Guru. This exists so a good Guru can be told apart
+      from a lucky one - which is the whole difference between this and a chat group.</p>
+  </div>
+
+  {% if not rows %}
+    <p class="muted">Nothing has settled yet.</p>
+  {% else %}
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Guru</th><th>Settled calls</th><th>Kept premium</th>
+          <th>Assigned</th><th>Hit rate</th><th>Premium collected</th><th>Paper loss</th><th>Net</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+          {% set settled = r["settled_calls"] or 0 %}
+          {% set premium = r["premium_collected"] or 0 %}
+          {% set loss = r["paper_loss"] or 0 %}
+          <tr>
+            <td><strong>{{ r["username"] }}</strong></td>
+            <td>{{ settled }}</td>
+            <td>{{ r["kept"] or 0 }}</td>
+            <td>{{ r["assigned"] or 0 }}</td>
+            <td>{% if settled %}{{ ((r["kept"] or 0) / settled) | pct(0) }}{% else %}&mdash;{% endif %}</td>
+            <td>{{ premium | money }}</td>
+            <td class="{{ 'neg' if loss > 0 else '' }}">{{ loss | money }}</td>
+            <td class="{{ 'neg' if (premium - loss) < 0 else 'pos' }}">{{ (premium - loss) | money }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="hint">Hypothetical and educational. Excludes commissions, taxes and slippage,
+    and assumes every call was taken at the posted premium. Not a track record, and not
+    a basis for choosing who to follow with real money.</p>
+  {% endif %}
+</section>
+{% endblock %}

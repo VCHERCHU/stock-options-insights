@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+{% block title %}{{ rec["symbol"] }} ${{ '%.2f'|format(rec["strike"]) }} put - Stock Options Insights{% endblock %}
+
+{% block body %}
+<section class="stack detail">
+
+  <div class="page-head">
+    <div>
+      <h1>{{ rec["symbol"] }} &middot; ${{ '%.2f'|format(rec["strike"]) }} put</h1>
+      <p class="muted">
+        Posted by <strong>{{ rec["guru_name"] }}</strong> on {{ rec["created_at"][:10] }}
+        &middot; expires {{ rec["expiry"] }}
+        &middot; <span class="status status-{{ rec['status'] }}">{{ rec["status"].replace("_", " ") }}</span>
+      </p>
+    </div>
+    {% if spot_now %}
+    <div class="quote-price">
+      <strong>{{ spot_now | money }}</strong>
+      <p class="muted staleness {{ 'stale' if quote and quote.stale else '' }}">
+        {% if quote %}{{ quote.delay_note }} Fetched {{ quote.age_label }}.{% else %}{{ quote_error }}{% endif %}
+      </p>
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- The contract, exactly as posted. Immutable. -->
+  <div class="panel">
+    <h2>The call</h2>
+    <dl class="grid">
+      <div><dt>Strike</dt><dd>${{ '%.2f'|format(rec["strike"]) }}</dd></div>
+      <div><dt>Premium / share</dt><dd>{{ rec["premium"] | money }}</dd></div>
+      <div><dt>Contracts</dt><dd>{{ rec["contracts"] }}</dd></div>
+      <div><dt>Expiry</dt><dd>{{ rec["expiry"] }}</dd></div>
+      <div><dt>Spot when posted</dt><dd>{{ rec["spot_at_post"] | money }}</dd></div>
+      <div><dt>Premium total</dt><dd>{{ (rec["premium"] * rec["contracts"] * 100) | money }}</dd></div>
+    </dl>
+    <blockquote class="rationale">{{ rec["rationale"] }}</blockquote>
+    {% if rec["close_note"] %}
+      <p class="note"><strong>Closed early:</strong> {{ rec["close_note"] }}</p>
+    {% endif %}
+  </div>
+
+  {% if quote %}
+    {# The partial reads `payload`; here the live quote goes by `quote`. #}
+    {% with payload = quote %}{% include "_chart.html" %}{% endwith %}
+  {% endif %}
+
+  <!-- Metrics are shown to everyone, not just the verdict. A Fellow who only ever
+       sees a conclusion stays dependent on the Guru; the numbers are the teaching. -->
+  <div class="panel">
+    <h2>The numbers</h2>
+    {% if metrics_error %}
+      <p class="muted">{{ metrics_error }}</p>
+    {% else %}
+    <dl class="grid metrics">
+      <div><dt>Annualised yield</dt><dd class="big">{{ m.annualised_yield | pct }}</dd>
+        <dd class="hint">simple, not compounded &middot; {{ thresholds.annualised_good | pct(0) }} is our bar</dd></div>
+      <div><dt>Premium yield</dt><dd class="big">{{ m.premium_yield | pct(2) }}</dd>
+        <dd class="hint">over {{ m.dte }} days</dd></div>
+      <div><dt>Downside buffer</dt><dd class="big">{{ m.downside_buffer | pct }}</dd>
+        <dd class="hint">spot can fall this far before the strike</dd></div>
+      <div><dt>Breakeven</dt><dd class="big">{{ m.breakeven | money }}</dd>
+        <dd class="hint">your effective cost if assigned</dd></div>
+      <div><dt>Assignment estimate</dt><dd class="big">{{ m.prob_assignment | pct(0) }}</dd>
+        <dd class="hint">estimate from realised volatility, not implied - no free chain data</dd></div>
+      <div><dt>Realised volatility</dt><dd class="big">{{ m.realised_vol | pct(0) }}</dd>
+        <dd class="hint">annualised, last 60 closes</dd></div>
+      <div><dt>Collateral tied up</dt><dd class="big">{{ m.collateral | money }}</dd>
+        <dd class="hint">{{ m.contracts }} contract(s) &times; 100 shares</dd></div>
+      <div><dt>Days to expiry</dt><dd class="big">{{ m.dte }}</dd></div>
+    </dl>
+
+    <p class="verdict verdict-{{ m.verdict }}">
+      Rule-based verdict: <strong>{{ m.verdict }}</strong>
+    </p>
+    <ul class="reasons">
+      {% for reason in m.verdict_reasons %}<li>{{ reason }}</li>{% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+
+  <!-- Earnings is three-state on purpose. "unknown" must never read as "no". -->
+  <div class="panel earnings earnings-{{ earnings.status }}">
+    <h2>Earnings before expiry</h2>
+    <p class="earnings-status">
+      {% if earnings.status == "yes" %}Yes
+      {% elif earnings.status == "no" %}None found
+      {% else %}Could not confirm{% endif %}
+    </p>
+    <p class="muted">{{ earnings.detail }}</p>
+    {% if earnings.source == "guru" %}<p class="hint">Source: the Guru's own broker calendar.</p>{% endif %}
+  </div>
+
+  <!-- Feature #3 -->
+  <div class="panel ai">
+    <h2>AI review</h2>
+    {% if ai_error %}
+      <p class="muted">{{ ai_error }}</p>
+    {% elif ai %}
+      {% set p = ai.payload %}
+      <p class="verdict verdict-{{ p.verdict }}">
+        <strong>{{ p.verdict }}</strong>
+        {% if p.disagrees_with_guru %}<span class="disagree">disagrees with the Guru</span>{% endif %}
+      </p>
+      <p class="headline">{{ p.headline }}</p>
+      <p>{{ p.reasoning }}</p>
+
+      {% if p.risks %}
+        <h3>Risks</h3>
+        <ul>{% for risk in p.risks %}<li>{{ risk }}</li>{% endfor %}</ul>
+      {% endif %}
+
+      {% if p.timing_note %}<h3>Timing</h3><p>{{ p.timing_note }}</p>{% endif %}
+      {% if p.better_alternative %}<h3>A better shape</h3><p>{{ p.better_alternative }}</p>{% endif %}
+
+      <p class="hint">
+        {{ ai.model }} &middot;
+        {% if ai.cached %}cached from {{ ai.created_at[:16] }}{% else %}generated just now{% endif %}
+        {% if user %} &middot; <a href="/r/{{ rec['id'] }}?refresh_insight=1">regenerate</a>{% endif %}
+      </p>
+    {% else %}
+      <p class="muted">No review available for an expired contract.</p>
+    {% endif %}
+  </div>
+
+  {% if outcome %}
+  <div class="panel outcome">
+    <h2>Outcome</h2>
+    <dl class="grid">
+      <div><dt>Result</dt><dd>{{ "Assigned" if outcome.assigned else "Expired worthless - premium kept" }}</dd></div>
+      <div><dt>Close at expiry</dt><dd>{{ rec["settle_price"] | money }}</dd></div>
+      <div><dt>Premium kept</dt><dd>{{ outcome.premium_kept | money }}</dd></div>
+      {% if outcome.paper_loss %}
+        <div><dt>Paper loss</dt><dd class="neg">{{ outcome.paper_loss | money }}</dd></div>
+      {% endif %}
+      <div><dt>Net</dt><dd class="{{ 'neg' if outcome.net < 0 else 'pos' }}">{{ outcome.net | money }}</dd></div>
+      <div><dt>Return on collateral</dt><dd>{{ outcome.return_on_collateral | pct(2) }}</dd></div>
+      <div><dt>Annualised</dt><dd>{{ outcome.annualised | pct }}</dd></div>
+    </dl>
+    <p class="hint">Hypothetical. Excludes commissions, taxes and slippage.</p>
+  </div>
+  {% endif %}
+
+  <div class="panel">
+    <h2>Discussion</h2>
+    {% if comments %}
+      <ul class="comments">
+        {% for c in comments %}
+          <li>
+            <span class="badge role-{{ c['role'] }}">{{ c["role"] }}</span>
+            <strong>{{ c["username"] }}</strong>
+            <span class="muted">{{ c["created_at"][:16] }}</span>
+            <p>{{ c["body"] }}</p>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">No comments yet.</p>
+    {% endif %}
+
+    {% if user %}
+      <form method="post" action="/r/{{ rec['id'] }}/comments" class="comment-form">
+        <label class="sr-only" for="body">Your comment</label>
+        <textarea id="body" name="body" rows="3" required
+                  placeholder="Ask a question or add your read"></textarea>
+        <button type="submit">Post comment</button>
+      </form>
+    {% else %}
+      <p class="muted"><a href="/login">Sign in</a> to join the discussion.</p>
+    {% endif %}
+  </div>
+
+  {% if user and user["role"] == "guru" and user["id"] == rec["guru_id"] and rec["status"] == "open" %}
+  <div class="panel danger-zone">
+    <h2>Close this call early</h2>
+    <p class="muted">The terms above can never be edited - that is what keeps the
+      scoreboard meaningful. You can append a note explaining an early close.</p>
+    <form method="post" action="/r/{{ rec['id'] }}/close-early">
+      <input name="note" required placeholder="Bought back at $0.40 after the move">
+      <button type="submit">Mark closed early</button>
+    </form>
+  </div>
+  {% endif %}
+
+</section>
+{% endblock %}

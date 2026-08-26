@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Sign in - Stock Options Insights{% endblock %}
+
+{% block body %}
+<section class="stack narrow">
+  <div class="page-head">
+    <h1>Sign in</h1>
+    <p class="muted">Charts are open to everyone. Signing in lets Fellows comment and
+      Gurus post calls.</p>
+  </div>
+
+  {% if error %}<p class="alert">{{ error }}</p>{% endif %}
+
+  <form class="form" method="post" action="/login">
+    <label>Username
+      <input name="username" autocomplete="username" required autofocus>
+    </label>
+    <label>Password
+      <input name="password" type="password" autocomplete="current-password" required>
+    </label>
+    <button class="cta" type="submit">Sign in</button>
+  </form>
+
+  <p class="hint">No accounts yet? Run <code>python scripts/seed.py</code> to create a
+    Guru and a Fellow.</p>
+</section>
+{% endblock %}

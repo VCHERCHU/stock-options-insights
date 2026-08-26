@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Post a call - Stock Options Insights{% endblock %}
+
+{% block body %}
+<section class="stack narrow">
+  <div class="page-head">
+    <h1>Post a call</h1>
+    <p class="muted">Read the strike and premium off your broker screen. Free option-chain
+      data is not available to this app, so these are the numbers only you can supply.</p>
+  </div>
+
+  <form class="lookup" method="get" action="/new">
+    <label class="sr-only" for="lookup">Ticker</label>
+    <input id="lookup" name="symbol" value="{{ symbol }}" placeholder="AAPL"
+           autocomplete="off" spellcheck="false" required>
+    <button type="submit">Load quote</button>
+  </form>
+
+  {% if error %}<p class="alert">{{ error }}</p>{% endif %}
+
+  {% if quote %}
+  <div class="panel">
+    <p><strong>{{ quote.symbol }}</strong> at <strong>{{ quote.spot | money }}</strong>
+      <span class="muted">&middot; {{ quote.delay_note }} Fetched {{ quote.age_label }}.</span></p>
+    <p class="hint">This spot is frozen into the call when you post, so the buffer you
+      saw stays readable a week from now.</p>
+  </div>
+
+  <form class="form" method="post" action="/recommendations">
+    <input type="hidden" name="symbol" value="{{ quote.symbol }}">
+
+    <div class="row">
+      <label>Strike
+        <input name="strike" type="number" step="0.01" min="0.01" required
+               placeholder="{{ '%.0f'|format(quote.spot * 0.95) }}">
+      </label>
+      <label>Premium per share
+        <input name="premium" type="number" step="0.01" min="0" required placeholder="2.10">
+      </label>
+    </div>
+
+    <div class="row">
+      <label>Expiry
+        <input name="expiry" type="date" value="{{ default_expiry }}" required>
+      </label>
+      <label>Contracts
+        <input name="contracts" type="number" step="1" min="1" value="1" required>
+      </label>
+    </div>
+
+    <label>Earnings before expiry?
+      <select name="earnings_flag">
+        <option value="">Let the app check (it may not be able to confirm)</option>
+        <option value="no">No - I checked my broker's calendar</option>
+        <option value="yes">Yes - earnings fall before expiry</option>
+      </select>
+    </label>
+    <p class="hint">Your answer overrides the app's calendar lookup, which cannot see
+      confirmed dates more than about two weeks out.</p>
+
+    <label>Rationale
+      <textarea name="rationale" rows="4" required
+                placeholder="Why this strike, why this premium, why now."></textarea>
+    </label>
+
+    <p class="hint"><strong>Once posted, this cannot be edited or deleted.</strong>
+      That is deliberate - it is what makes the scoreboard mean anything.</p>
+
+    <button class="cta" type="submit">Post call</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

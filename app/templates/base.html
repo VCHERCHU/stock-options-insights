@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Stock Options Insights{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/">Stock&nbsp;Options&nbsp;<span>Insights</span></a>
+  <nav>
+    <a href="/">Board</a>
+    <a href="/chart">Charts</a>
+    <a href="/scoreboard">Scoreboard</a>
+    {% if user and user["role"] == "guru" %}<a class="cta" href="/new">Post a call</a>{% endif %}
+  </nav>
+  <div class="who">
+    {% if user %}
+      <span class="badge role-{{ user['role'] }}">{{ user["role"] }}</span>
+      <span class="uname">{{ user["username"] }}</span>
+      <form method="post" action="/logout"><button class="linkish" type="submit">Sign out</button></form>
+    {% else %}
+      <a href="/login">Sign in</a>
+    {% endif %}
+  </div>
+</header>
+
+<main>
+  {% block body %}{% endblock %}
+</main>
+
+<footer>
+  <p class="disclaimer"><strong>Not financial advice.</strong> {{ DISCLAIMER }}</p>
+</footer>
+</body>
+</html>

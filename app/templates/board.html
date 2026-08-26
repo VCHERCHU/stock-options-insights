@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Active board - Stock Options Insights{% endblock %}
+
+{% block body %}
+<section class="stack">
+  <div class="page-head">
+    <h1>Active board</h1>
+    <p class="muted">Open cash-secured put calls, soonest expiry first. Figures use the
+      spot frozen when the call was posted; open a call for live metrics and the AI review.</p>
+  </div>
+
+  {% if not cards %}
+    <div class="empty">
+      <p>No open calls yet.</p>
+      {% if user and user["role"] == "guru" %}
+        <p><a class="cta" href="/new">Post the first one</a></p>
+      {% else %}
+        <p class="muted">A Guru has not posted a call yet. Meanwhile you can
+          <a href="/chart">browse charts</a>.</p>
+      {% endif %}
+    </div>
+  {% else %}
+  <ul class="cards">
+    {% for card in cards %}
+      {% set r = card.rec %}{% set s = card.summary %}
+      <li class="card">
+        <a class="card-link" href="/r/{{ r['id'] }}">
+          <header>
+            <span class="ticker">{{ r["symbol"] }}</span>
+            <span class="dte {{ 'urgent' if s.dte <= 7 else '' }}">{{ s.dte }}d to expiry</span>
+          </header>
+
+          <p class="contract">
+            Sell the <strong>${{ '%.2f'|format(r["strike"]) }}</strong> put
+            for <strong>{{ r["premium"] | money }}</strong>/share
+            &times; {{ r["contracts"] }}
+          </p>
+
+          <dl class="mini">
+            <div><dt>Annualised</dt><dd>{{ s.annualised | pct }}</dd></div>
+            <div><dt>Buffer at post</dt><dd>{{ s.buffer_at_post | pct }}</dd></div>
+            <div><dt>Collateral</dt><dd>{{ s.collateral | money }}</dd></div>
+          </dl>
+
+          <footer>
+            <span class="muted">{{ r["guru_name"] }} &middot; expires {{ r["expiry"] }}</span>
+          </footer>
+        </a>
+      </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if symbols %}
+    <h2>Ticker history</h2>
+    <p class="muted">Expired contracts leave the board and land here with their outcomes.</p>
+    <ul class="chips">
+      {% for s in symbols %}<li><a href="/history/{{ s }}">{{ s }}</a></li>{% endfor %}
+    </ul>
+  {% endif %}
+</section>
+{% endblock %}

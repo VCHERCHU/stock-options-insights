@@ -1,0 +1,34 @@
+{# Reusable price chart. Expects `geo` from app.charting.geometry() and `payload`. #}
+{% if geo.empty %}
+  <p class="muted">Not enough price history to draw a chart.</p>
+{% else %}
+<figure class="chart">
+  <svg viewBox="0 0 {{ geo.view_w }} {{ geo.view_h }}" preserveAspectRatio="none"
+       role="img" aria-label="Price history for {{ payload.symbol }}">
+    <defs>
+      <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%"   stop-color="var(--line)" stop-opacity="0.28"/>
+        <stop offset="100%" stop-color="var(--line)" stop-opacity="0"/>
+      </linearGradient>
+    </defs>
+
+    <polygon class="area" points="{{ geo.area }}" fill="url(#fill)"/>
+    <polyline class="line {{ 'up' if geo.rising else 'down' }}" points="{{ geo.line }}"/>
+
+    {% for rule in geo.rules %}
+      <line class="rule rule-{{ rule.label }}"
+            x1="{{ geo.plot_left }}" x2="{{ geo.plot_right }}"
+            y1="{{ '%.2f'|format(rule.y) }}" y2="{{ '%.2f'|format(rule.y) }}"/>
+      <text class="rule-label" x="{{ geo.plot_left + 6 }}" y="{{ '%.2f'|format(rule.y - 5) }}">
+        {{ rule.label }} {{ rule.value | money }}
+      </text>
+    {% endfor %}
+  </svg>
+
+  <figcaption>
+    <span>{{ geo.first_date }}</span>
+    <span class="range">low {{ geo.min_close | money }} &middot; high {{ geo.max_close | money }}</span>
+    <span>{{ geo.last_date }}</span>
+  </figcaption>
+</figure>
+{% endif %}

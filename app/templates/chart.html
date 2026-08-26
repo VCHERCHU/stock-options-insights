@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}{{ symbol or "Charts" }} - Stock Options Insights{% endblock %}
+
+{% block body %}
+<section class="stack">
+  <form class="lookup" method="get" action="/chart">
+    <label class="sr-only" for="symbol">Ticker</label>
+    <input id="symbol" name="symbol" value="{{ symbol }}" placeholder="AAPL"
+           autocomplete="off" spellcheck="false" required>
+    <input type="hidden" name="range_key" value="{{ range_key }}">
+    <button type="submit">Look up</button>
+  </form>
+
+  {% if error %}
+    <p class="alert">{{ error }}</p>
+  {% endif %}
+
+  {% if payload %}
+  <div class="quote-head">
+    <div>
+      <h1>{{ payload.symbol }}</h1>
+      <p class="muted">{{ payload.exchange or "" }}{% if payload.currency %} &middot; {{ payload.currency }}{% endif %}</p>
+    </div>
+    <div class="quote-price">
+      <strong>{{ payload.spot | money }}</strong>
+      <p class="muted staleness {{ 'stale' if payload.stale else '' }}">
+        {{ payload.delay_note }}
+        Fetched {{ payload.age_label }}.
+        {% if payload.stale %}<span class="warn">Live refresh failed - showing the last good copy.</span>{% endif %}
+      </p>
+    </div>
+  </div>
+
+  <nav class="ranges">
+    {% for key, spec in ranges.items() %}
+      <a class="{{ 'on' if key == range_key else '' }}"
+         href="/chart?symbol={{ payload.symbol }}&range_key={{ key }}">{{ spec.label }}</a>
+    {% endfor %}
+  </nav>
+
+  {% include "_chart.html" %}
+
+  {% if open_calls %}
+    <h2>Open calls on {{ payload.symbol }}</h2>
+    <ul class="calls">
+      {% for c in open_calls %}
+        <li><a href="/r/{{ c['id'] }}">
+          ${{ '%.2f'|format(c['strike']) }} put &middot; {{ c['premium'] | money }} premium
+          &middot; expires {{ c['expiry'] }} &middot; by {{ c['guru_name'] }}
+        </a></li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  <p class="muted"><a href="/history/{{ payload.symbol }}">View {{ payload.symbol }} history &rarr;</a></p>
+  {% endif %}
+</section>
+{% endblock %}

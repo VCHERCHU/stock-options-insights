@@ -1,0 +1,86 @@
+"""Settle expired contracts and record their outcomes.
+
+    python scripts/settle.py              # settle everything past expiry
+    python scripts/settle.py --dry-run    # show what would happen, change nothing
+
+This is what makes the scoreboard mean anything: the outcome is read off the
+market, not entered by the Guru who made the call. An expiry falling on a holiday
+is settled against the last close on or before that date, which is how the option
+itself would settle.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app import config  # noqa: E402
+
+config.load_env()
+
+from app import db, market  # noqa: E402
+
+
+def settle_one(rec, dry_run: bool = False) -> str:
+    expiry = dt.date.fromisoformat(rec["expiry"])
+    symbol = rec["symbol"]
+    try:
+        close = market.close_on_or_before(symbol, expiry)
+    except market.MarketError as exc:
+        return f"  #{rec['id']:<4} {symbol:6} SKIPPED - {exc}"
+
+    # A put finishing at or above the strike expires worthless; below it, assigned.
+    status = "expired_otm" if close >= rec["strike"] else "assigned"
+    shares = rec["contracts"] * 100
+    premium_kept = rec["premium"] * shares
+
+    if status == "assigned":
+        breakeven = rec["strike"] - rec["premium"]
+        net = (close - breakeven) * shares
+        detail = f"assigned, close {close:.2f} < strike {rec['strike']:.2f}, net {net:+,.2f}"
+    else:
+        detail = f"expired worthless, close {close:.2f} >= strike {rec['strike']:.2f}, kept {premium_kept:,.2f}"
+
+    if dry_run:
+        return f"  #{rec['id']:<4} {symbol:6} WOULD {status:12} {detail}"
+
+    try:
+        db.settle_recommendation(rec["id"], close, status)
+    except ValueError as exc:
+        return f"  #{rec['id']:<4} {symbol:6} SKIPPED - {exc}"
+    return f"  #{rec['id']:<4} {symbol:6} {status:12} {detail}"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--asof",
+        default=None,
+        help="Settle contracts expiring before this ISO date (default: today).",
+    )
+    args = parser.parse_args()
+
+    db.init_db()
+    asof = dt.date.fromisoformat(args.asof) if args.asof else dt.date.today()
+
+    due = db.list_due_for_settlement(asof)
+    if not due:
+        print(f"Nothing to settle as of {asof.isoformat()}.")
+        return 0
+
+    print(f"Settling {len(due)} contract(s) expired before {asof.isoformat()}:")
+    for rec in due:
+        print(settle_one(rec, dry_run=args.dry_run))
+
+    if args.dry_run:
+        print("\nDry run - nothing was written.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
