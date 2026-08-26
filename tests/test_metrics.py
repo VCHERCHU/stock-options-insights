@@ -237,6 +237,98 @@ class TestEvaluate(unittest.TestCase):
         self.assertIsInstance(d["verdict_reasons"], list)
 
 
+class TestRealisedNet(unittest.TestCase):
+    """The settled result. Every expected value is hand-computed.
+
+    The bug these guard against: the premium sits inside breakeven, so counting
+    it again on top of a breakeven-measured loss makes every assigned call look
+    one premium better than it was.
+    """
+
+    # Strike 100, premium 2.00, one contract -> breakeven 98, 100 shares.
+    K, P, N = 100.0, 2.0, 1
+
+    def net(self, close, assigned=True, contracts=None):
+        return metrics.realised_net(
+            self.K,
+            self.P,
+            close,
+            self.N if contracts is None else contracts,
+            assigned=assigned,
+        )
+
+    def test_expired_worthless_keeps_the_whole_premium(self):
+        # 2.00 * 100 = 200
+        self.assertAlmostEqual(self.net(105.0, assigned=False), 200.0, places=10)
+
+    def test_assigned_below_breakeven(self):
+        # Bought 100 shares at 100 = 10,000, worth 9,500, kept 200 -> -300.
+        # Equivalently (95 - 98) * 100 = -300.
+        self.assertAlmostEqual(self.net(95.0), -300.0, places=10)
+
+    def test_assigned_between_breakeven_and_strike_is_a_gain(self):
+        # (99 - 98) * 100 = +100. Assigned, but still ahead: the premium more
+        # than covered the 1.00 the stock fell below the strike.
+        self.assertAlmostEqual(self.net(99.0), 100.0, places=10)
+
+    def test_assigned_exactly_at_breakeven_is_flat(self):
+        # (98 - 98) * 100 = 0
+        self.assertAlmostEqual(self.net(98.0), 0.0, places=10)
+
+    def test_assigned_scales_with_contracts(self):
+        # (95 - 98) * 100 * 3 = -900
+        self.assertAlmostEqual(self.net(95.0, contracts=3), -900.0, places=10)
+
+    def test_settle_price_is_ignored_when_not_assigned(self):
+        # An expired-worthless call keeps the premium whatever the close was.
+        self.assertAlmostEqual(self.net(1.0, assigned=False), 200.0, places=10)
+
+    def test_the_premium_is_not_counted_twice(self):
+        # The old bug computed premium - max(breakeven - close, 0) * shares,
+        # which is 2P + S - K: exactly one premium too favourable.
+        shares = metrics.SHARES_PER_CONTRACT * self.N
+        buggy = self.P * shares - max(
+            metrics.breakeven(self.K, self.P) - 95.0, 0.0
+        ) * shares
+        self.assertAlmostEqual(buggy - self.net(95.0), self.P * shares, places=10)
+
+    def test_assigned_without_a_settle_price_is_rejected(self):
+        with self.assertRaises(metrics.MetricsError):
+            self.net(None)
+
+    def test_zero_contracts_rejected(self):
+        with self.assertRaises(metrics.MetricsError):
+            self.net(95.0, contracts=0)
+
+
+class TestLossBelowBreakeven(unittest.TestCase):
+    """A display figure only - never subtracted from the premium to reach a net."""
+
+    def test_below_breakeven(self):
+        # (98 - 95) * 100 = 300
+        self.assertAlmostEqual(
+            metrics.loss_below_breakeven(100.0, 2.0, 95.0), 300.0, places=10
+        )
+
+    def test_clamped_at_zero_above_breakeven(self):
+        # Assigned at 99, above breakeven 98: a gain, so no loss to show.
+        self.assertAlmostEqual(
+            metrics.loss_below_breakeven(100.0, 2.0, 99.0), 0.0, places=10
+        )
+
+    def test_it_equals_the_negated_net_below_breakeven(self):
+        # The two are the same quantity with opposite signs, which is precisely
+        # why the loss must not be subtracted from the premium as well.
+        loss = metrics.loss_below_breakeven(100.0, 2.0, 90.0)
+        net = metrics.realised_net(100.0, 2.0, 90.0, 1, assigned=True)
+        self.assertAlmostEqual(net, -loss, places=10)
+
+    def test_no_settle_price_is_zero(self):
+        self.assertAlmostEqual(
+            metrics.loss_below_breakeven(100.0, 2.0, None), 0.0, places=10
+        )
+
+
 class TestInputValidation(unittest.TestCase):
     def test_zero_strike_rejected(self):
         with self.assertRaises(metrics.MetricsError):

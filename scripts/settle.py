@@ -25,7 +25,7 @@ from app import config  # noqa: E402
 
 config.load_env()
 
-from app import db, market  # noqa: E402
+from app import db, market, metrics  # noqa: E402
 
 
 async def settle_one(rec, dry_run: bool = False) -> str:
@@ -38,15 +38,18 @@ async def settle_one(rec, dry_run: bool = False) -> str:
 
     # A put finishing at or above the strike expires worthless; below it, assigned.
     status = "expired_otm" if close >= rec["strike"] else "assigned"
-    shares = rec["contracts"] * 100
-    premium_kept = rec["premium"] * shares
+    # One shared definition of the net, so this script cannot drift from the
+    # scoreboard and the per-call outcome panel. Expired worthless, the net *is*
+    # the premium kept.
+    net = metrics.realised_net(
+        rec["strike"], rec["premium"], close, rec["contracts"],
+        assigned=status == "assigned",
+    )
 
     if status == "assigned":
-        breakeven = rec["strike"] - rec["premium"]
-        net = (close - breakeven) * shares
         detail = f"assigned, close {close:.2f} < strike {rec['strike']:.2f}, net {net:+,.2f}"
     else:
-        detail = f"expired worthless, close {close:.2f} >= strike {rec['strike']:.2f}, kept {premium_kept:,.2f}"
+        detail = f"expired worthless, close {close:.2f} >= strike {rec['strike']:.2f}, kept {net:,.2f}"
 
     if dry_run:
         return f"  #{rec['id']:<4} {symbol:6} WOULD {status:12} {detail}"

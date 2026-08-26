@@ -320,6 +320,13 @@ async def guru_scoreboard():
     """Per-Guru settled outcomes. Hypothetical and educational, not a track record.
 
     Kept in SQL so the numbers cannot drift from the stored outcomes.
+
+    `net` must match `metrics.realised_net`, which is the definition of record:
+    an assigned call is measured from breakeven (`strike - premium`), because the
+    premium is already inside breakeven. Do NOT compute the net in the template
+    as `premium_collected - paper_loss` - that counts the premium twice, and is
+    the bug this column was added to fix. `paper_loss` is a display figure and is
+    clamped at zero here so it agrees with the per-call outcome panel.
     """
     return await get_backend().query(
         """
@@ -330,8 +337,13 @@ async def guru_scoreboard():
                SUM(CASE WHEN r.status = 'assigned'    THEN 1 ELSE 0 END) AS assigned,
                SUM(r.premium * r.contracts * 100)                       AS premium_collected,
                SUM(CASE WHEN r.status = 'assigned'
-                        THEN ((r.strike - r.premium) - r.settle_price) * r.contracts * 100
-                        ELSE 0 END)                                     AS paper_loss
+                        THEN MAX((r.strike - r.premium) - r.settle_price, 0)
+                             * r.contracts * 100
+                        ELSE 0 END)                                     AS paper_loss,
+               SUM(CASE WHEN r.status = 'assigned'
+                        THEN (r.settle_price - (r.strike - r.premium))
+                             * r.contracts * 100
+                        ELSE r.premium * r.contracts * 100 END)         AS net
         FROM users u
         LEFT JOIN recommendations r
                ON r.guru_id = u.id AND r.status IN ('expired_otm','assigned')

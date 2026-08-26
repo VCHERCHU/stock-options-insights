@@ -131,13 +131,23 @@
       <div><dt>Close at expiry</dt><dd>{{ rec["settle_price"] | money }}</dd></div>
       <div><dt>Premium kept</dt><dd>{{ outcome.premium_kept | money }}</dd></div>
       {% if outcome.paper_loss %}
-        <div><dt>Paper loss</dt><dd class="neg">{{ outcome.paper_loss | money }}</dd></div>
+        <div><dt>Loss below breakeven</dt><dd class="neg">{{ outcome.paper_loss | money }}</dd></div>
       {% endif %}
       <div><dt>Net</dt><dd class="{{ 'neg' if outcome.net < 0 else 'pos' }}">{{ outcome.net | money }}</dd></div>
       <div><dt>Return on collateral</dt><dd>{{ outcome.return_on_collateral | pct(2) }}</dd></div>
       <div><dt>Annualised</dt><dd>{{ outcome.annualised | pct }}</dd></div>
     </dl>
-    <p class="hint">Hypothetical. Excludes commissions, taxes and slippage.</p>
+    <p class="hint">
+      {%- if outcome.assigned %}
+      Net is measured from breakeven ({{ outcome.breakeven | money }}), which already
+      includes the premium kept
+      {%- if outcome.paper_loss %} - so the loss above is not subtracted from the
+      premium a second time
+      {%- else %}, and the close finished above it, so the premium more than covered
+      the fall below the strike
+      {%- endif %}.
+      {% endif -%}
+      Hypothetical. Excludes commissions, taxes and slippage.</p>
   </div>
   {% endif %}
 

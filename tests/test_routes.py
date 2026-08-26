@@ -31,7 +31,7 @@ os.environ.setdefault("SESSION_SECRET", "test-secret-not-used-in-production")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import auth, backend, db, insight, main, market  # noqa: E402
+from app import auth, backend, db, insight, main, market, metrics  # noqa: E402
 
 
 def run(coro):
@@ -384,6 +384,146 @@ class TestPages(RouteTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("text/css", response.headers["content-type"])
         self.assertIn("--panel", response.text)
+
+
+class TestSettledOutcome(RouteTestCase):
+    """The settled-result maths, in every place it is derived.
+
+    `_outcome()`, the scoreboard SQL and `scripts/settle.py` each answer the same
+    question, and used to disagree: both web views counted the premium twice,
+    because breakeven already contains it. These tests hold the three together.
+
+    Expected values are hand-computed and written out above each assertion - do
+    not "fix" a failure by pasting in whatever the code returned.
+
+    Strike 100, premium 2.00, one contract: breakeven 98, and 100 shares.
+    """
+
+    K, P, N = 100.0, 2.0, 1
+
+    def settled(self, close, status="assigned"):
+        """Post a call, settle it at `close`, and return its id."""
+        rec_id = run(
+            db.create_recommendation(
+                guru_id=self.guru_id,
+                symbol="AAPL",
+                strike=self.K,
+                premium=self.P,
+                expiry=dt.date.today() - dt.timedelta(days=1),
+                contracts=self.N,
+                spot_at_post=105.0,
+                rationale="Support has held here twice.",
+            )
+        )
+        run(db.settle_recommendation(rec_id, close, status))
+        return rec_id
+
+    def outcome(self, rec_id):
+        return main._outcome(run(db.get_recommendation(rec_id)))
+
+    def board_row(self, username="theguru"):
+        return next(r for r in run(db.guru_scoreboard()) if r["username"] == username)
+
+    def board_net(self, username="theguru"):
+        return self.board_row(username)["net"] or 0
+
+    def settle_script_net(self, close, status="assigned"):
+        """The number scripts/settle.py prints, via the function it now calls."""
+        return metrics.realised_net(
+            self.K, self.P, close, self.N, assigned=status == "assigned"
+        )
+
+    def test_assigned_below_breakeven_agrees_everywhere(self):
+        # Bought 100 shares at 100 = 10,000, worth 9,500, kept 200 -> -300.
+        rec_id = self.settled(95.0)
+        self.assertAlmostEqual(self.outcome(rec_id)["net"], -300.0, places=6)
+        self.assertAlmostEqual(self.board_net(), -300.0, places=6)
+        self.assertAlmostEqual(self.settle_script_net(95.0), -300.0, places=6)
+
+    def test_assigned_above_breakeven_agrees_everywhere(self):
+        # Assigned at 99, above breakeven 98: (99 - 98) * 100 = +100. This is the
+        # case where the two web views used to disagree with each other as well
+        # as with the truth, reporting +200 and +300.
+        rec_id = self.settled(99.0)
+        self.assertAlmostEqual(self.outcome(rec_id)["net"], 100.0, places=6)
+        self.assertAlmostEqual(self.board_net(), 100.0, places=6)
+        self.assertAlmostEqual(self.settle_script_net(99.0), 100.0, places=6)
+
+    def test_expired_worthless_keeps_the_premium(self):
+        # 2.00 * 100 = 200, in all three.
+        rec_id = self.settled(105.0, status="expired_otm")
+        self.assertAlmostEqual(self.outcome(rec_id)["net"], 200.0, places=6)
+        self.assertAlmostEqual(self.board_net(), 200.0, places=6)
+        self.assertAlmostEqual(
+            self.settle_script_net(105.0, status="expired_otm"), 200.0, places=6
+        )
+
+    def test_scoreboard_net_is_not_premium_minus_loss(self):
+        # The regression guard. premium_collected - paper_loss gives -100 here;
+        # the truth is -300, one premium worse.
+        self.settled(95.0)
+        row = self.board_row()
+        self.assertAlmostEqual(row["premium_collected"] or 0, 200.0, places=6)
+        self.assertAlmostEqual(row["paper_loss"] or 0, 300.0, places=6)
+        self.assertAlmostEqual(row["net"] or 0, -300.0, places=6)
+        self.assertNotAlmostEqual(
+            row["net"] or 0,
+            (row["premium_collected"] or 0) - (row["paper_loss"] or 0),
+            places=6,
+        )
+
+    def test_paper_loss_is_clamped_in_both_views(self):
+        # Assigned above breakeven is a gain, so there is no loss to report. The
+        # SQL must clamp at zero exactly as _outcome() does, or the two views
+        # disagree even once the net is right.
+        rec_id = self.settled(99.0)
+        self.assertAlmostEqual(self.board_row()["paper_loss"] or 0, 0.0, places=6)
+        self.assertAlmostEqual(self.outcome(rec_id)["paper_loss"], 0.0, places=6)
+
+    def test_scoreboard_sums_a_mixed_book(self):
+        # One assigned at 95 (-300) plus one expired worthless (+200) -> -100.
+        self.settled(95.0)
+        self.settled(105.0, status="expired_otm")
+        self.assertAlmostEqual(self.board_net(), -100.0, places=6)
+
+    def test_net_scales_with_contracts(self):
+        self.N = 3
+        rec_id = self.settled(95.0)
+        # (95 - 98) * 100 * 3 = -900
+        self.assertAlmostEqual(self.outcome(rec_id)["net"], -900.0, places=6)
+        self.assertAlmostEqual(self.board_net(), -900.0, places=6)
+
+    def test_return_on_collateral_follows_the_corrected_net(self):
+        rec_id = self.settled(95.0)
+        # -300 / (100 * 100) = -0.03
+        self.assertAlmostEqual(
+            self.outcome(rec_id)["return_on_collateral"], -0.03, places=9
+        )
+
+    def test_scoreboard_page_renders_the_corrected_net(self):
+        self.settled(95.0)
+        response = self.client.get("/scoreboard")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("-$300.00", response.text)
+        self.assertNotIn("-$100.00", response.text, "that is the double-counted net")
+
+    def test_outcome_panel_renders_the_corrected_net(self):
+        rec_id = self.settled(95.0)
+        response = self.client.get(f"/r/{rec_id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("-$300.00", response.text)
+        self.assertNotIn("-$100.00", response.text, "that is the double-counted net")
+
+    def test_history_page_renders_the_corrected_net(self):
+        self.settled(95.0)
+        response = self.client.get("/history/AAPL")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("-$300.00", response.text)
+
+    def test_guru_with_nothing_settled_has_no_net(self):
+        # The LEFT JOIN yields a NULL net, which the template renders as zero.
+        self.assertIn(self.board_row()["net"], (None, 0))
+        self.assertEqual(self.client.get("/scoreboard").status_code, 200)
 
 
 if __name__ == "__main__":

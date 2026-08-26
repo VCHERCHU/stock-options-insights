@@ -241,7 +241,11 @@ async def history(request: Request, symbol: str):
 
 
 def _outcome(rec) -> dict:
-    """Realised result for a settled call, computed from the stored numbers."""
+    """Realised result for a settled call, computed from the stored numbers.
+
+    The net comes from `metrics.realised_net` rather than being derived here, so
+    this page, the scoreboard and `scripts/settle.py` cannot drift apart.
+    """
     shares = rec["contracts"] * metrics.SHARES_PER_CONTRACT
     premium_kept = rec["premium"] * shares
     collateral = metrics.collateral(rec["strike"], rec["contracts"])
@@ -253,23 +257,34 @@ def _outcome(rec) -> dict:
     except (TypeError, ValueError):
         pass
 
+    # A settle price is written with the status, but guard anyway: without one
+    # there is nothing to measure an assignment against.
+    assigned = rec["status"] == "assigned" and rec["settle_price"] is not None
+
     out = {
         "premium_kept": premium_kept,
         "collateral": collateral,
+        "breakeven": metrics.breakeven(rec["strike"], rec["premium"]),
         "held_days": held_days,
         "assigned": rec["status"] == "assigned",
         "paper_loss": None,
-        "net": premium_kept,
+        "net": metrics.realised_net(
+            rec["strike"],
+            rec["premium"],
+            rec["settle_price"],
+            rec["contracts"],
+            assigned=assigned,
+        ),
         "return_on_collateral": None,
         "annualised": None,
     }
 
-    if rec["status"] == "assigned" and rec["settle_price"] is not None:
-        # Assigned: you bought at the strike, softened by the premium you kept.
-        # The loss is measured against the market price you could have paid instead.
-        breakeven = metrics.breakeven(rec["strike"], rec["premium"])
-        out["paper_loss"] = max(breakeven - rec["settle_price"], 0.0) * shares
-        out["net"] = premium_kept - out["paper_loss"]
+    if assigned:
+        # Display only. Breakeven already contains the premium, so this is never
+        # subtracted from `premium_kept` to reach the net - see realised_net.
+        out["paper_loss"] = metrics.loss_below_breakeven(
+            rec["strike"], rec["premium"], rec["settle_price"], rec["contracts"]
+        )
 
     if collateral:
         out["return_on_collateral"] = out["net"] / collateral

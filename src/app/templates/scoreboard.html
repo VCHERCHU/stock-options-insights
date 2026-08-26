@@ -17,7 +17,8 @@
       <thead>
         <tr>
           <th>Guru</th><th>Settled calls</th><th>Kept premium</th>
-          <th>Assigned</th><th>Hit rate</th><th>Premium collected</th><th>Paper loss</th><th>Net</th>
+          <th>Assigned</th><th>Hit rate</th><th>Premium collected</th>
+          <th>Loss below breakeven</th><th>Net</th>
         </tr>
       </thead>
       <tbody>
@@ -25,6 +26,10 @@
           {% set settled = r["settled_calls"] or 0 %}
           {% set premium = r["premium_collected"] or 0 %}
           {% set loss = r["paper_loss"] or 0 %}
+          {# Net comes from SQL, which measures an assigned call from breakeven.
+             Never write `premium - loss` here: breakeven already contains the
+             premium, so that counts it twice. #}
+          {% set net = r["net"] or 0 %}
           <tr>
             <td><strong>{{ r["username"] }}</strong></td>
             <td>{{ settled }}</td>
@@ -33,12 +38,15 @@
             <td>{% if settled %}{{ ((r["kept"] or 0) / settled) | pct(0) }}{% else %}&mdash;{% endif %}</td>
             <td>{{ premium | money }}</td>
             <td class="{{ 'neg' if loss > 0 else '' }}">{{ loss | money }}</td>
-            <td class="{{ 'neg' if (premium - loss) < 0 else 'pos' }}">{{ (premium - loss) | money }}</td>
+            <td class="{{ 'neg' if net < 0 else 'pos' }}">{{ net | money }}</td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+  <p class="hint">Net measures each assigned call from its breakeven (strike less
+    premium), so the premium is already counted inside it - the loss column is shown
+    separately and is not subtracted from the premium again.</p>
   <p class="hint">Hypothetical and educational. Excludes commissions, taxes and slippage,
     and assumes every call was taken at the posted premium. Not a track record, and not
     a basis for choosing who to follow with real money.</p>

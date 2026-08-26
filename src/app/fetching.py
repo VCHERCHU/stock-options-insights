@@ -104,3 +104,33 @@ async def get(url: str, params=None, headers=None, timeout: float = 25.0) -> Res
         return Response(response.status_code, response.text)
     except httpx.HTTPError as exc:
         raise FetchError(str(exc)) from exc
+
+
+async def post_json(url: str, body, headers=None, timeout: float = 120.0) -> Response:
+    """POST a JSON body. Used for the Anthropic Messages API.
+
+    Deliberately does not send the browser User-Agent that `get` defaults to -
+    that exists only to satisfy Yahoo and Nasdaq, and misrepresenting the client
+    to an API we authenticate against would be wrong.
+    """
+    merged = {"Content-Type": "application/json", "Accept": "application/json"}
+    if headers:
+        merged.update(headers)
+    payload = _json.dumps(body)
+
+    wfetch = _platform_fetch()
+    if wfetch is not None:
+        try:
+            response = await wfetch(url, method="POST", body=payload, headers=merged)
+            return Response(int(response.status), await response.text())
+        except Exception as exc:
+            raise FetchError(str(exc)) from exc
+
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            response = await client.post(url, content=payload, headers=merged)
+        return Response(response.status_code, response.text)
+    except httpx.HTTPError as exc:
+        raise FetchError(str(exc)) from exc

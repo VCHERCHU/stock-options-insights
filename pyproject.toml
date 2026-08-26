@@ -19,9 +19,14 @@ dependencies = [
     "itsdangerous",
     "httpx",
     "pydantic",
-    "anthropic",
     "python-multipart",
 ]
+
+# The official Anthropic SDK is deliberately absent. It works fine here - it
+# imports under Pyodide and its auth headers survive the Workers fetch layer - but
+# it costs 1.09 MiB gzipped and the free Workers plan caps a Worker at 3 MiB, which
+# the bundle exceeded at 3.56 MiB. app/insight.py calls the Messages API over
+# plain HTTPS instead, bringing the bundle to 2.47 MiB. Add it back on a paid plan.
 
 [project.optional-dependencies]
 # Local development only: the ASGI server the Worker does not need.

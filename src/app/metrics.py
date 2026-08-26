@@ -119,6 +119,45 @@ def breakeven(strike: float, premium: float) -> float:
     return strike - premium
 
 
+def realised_net(strike: float, premium: float, settle_price, contracts: int = 1,
+                 *, assigned: bool) -> float:
+    """Net result in dollars for one settled contract set.
+
+    The premium is *already inside* breakeven, so an assigned call's result is
+    measured from breakeven alone:
+
+        net = (S - B) * shares      where B = K - P
+
+    Subtracting a breakeven-based loss from the premium as well counts the
+    premium twice - which is the bug this function exists to stop coming back.
+    Unassigned, the premium is the whole result.
+
+    This is the only place the quantity is derived in Python. `scripts/settle.py`
+    and the scoreboard SQL in db.py must agree with it.
+    """
+    if contracts < 1:
+        raise MetricsError("contracts must be at least 1")
+    if not assigned:
+        return premium_total(premium, contracts)
+    if settle_price is None:
+        raise MetricsError("an assigned contract needs a settle price")
+    return (settle_price - breakeven(strike, premium)) * SHARES_PER_CONTRACT * contracts
+
+
+def loss_below_breakeven(strike: float, premium: float, settle_price,
+                         contracts: int = 1) -> float:
+    """How far an assigned call finished below breakeven, in dollars. Never negative.
+
+    A display figure only. It is *not* subtracted from the premium to reach the
+    net - see `realised_net`, because breakeven already contains the premium.
+    """
+    if settle_price is None:
+        return 0.0
+    if contracts < 1:
+        raise MetricsError("contracts must be at least 1")
+    return max(breakeven(strike, premium) - settle_price, 0.0) * SHARES_PER_CONTRACT * contracts
+
+
 def realised_vol(closes, lookback: int = VOL_LOOKBACK_DAYS):
     """Annualised realised volatility from daily closes.
 

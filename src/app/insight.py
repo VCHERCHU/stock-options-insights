@@ -1,27 +1,35 @@
 """Feature #3: the AI verdict on a Guru's call.
 
 The division of labour is deliberate and worth keeping: Python computes every
-number in app.metrics, and Claude is handed those numbers and asked to judge
-them. The prompt forbids recomputing arithmetic. Language models are unreliable
-at multi-step arithmetic and completely reliable at stating a wrong number
-confidently, and a wrong annualised yield here would be worse than no feature at
-all.
+number in app.metrics, and Claude is handed those numbers and asked to judge them.
+The prompt forbids recomputing arithmetic. Language models are unreliable at
+multi-step arithmetic and completely reliable at stating a wrong number
+confidently, and a wrong annualised yield here would be worse than no feature.
 
-Cost control is the DB cache, not prompt caching - the prompt is far too small to
-reach the ~1024-token minimum cacheable prefix. One call runs roughly 2 cents, so
-re-billing it on every page view is the thing to avoid.
+Why raw HTTP rather than the official SDK: the free Workers plan caps a Worker at
+3 MiB, and the SDK costs 1.09 MiB gzipped (anthropic 0.86, jiter 0.12, httpx2
+0.08), which pushed the bundle to 3.56 MiB. Without it the bundle is 2.47 MiB and
+fits. The SDK is otherwise perfectly usable here - it imports fine under Pyodide,
+and its auth headers survive the Workers fetch layer - so this is a size decision
+and nothing more. Restore the SDK if this moves to a paid plan.
+
+Cost control is the DB cache, not prompt caching - the prompt is far short of the
+~1024-token minimum cacheable prefix. One call runs roughly 2 cents, so re-billing
+it on every page view is the thing to avoid.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 
-from pydantic import BaseModel, Field
-
-from . import db
+from . import db, fetching
 
 MODEL = "claude-opus-5"
+API_URL = "https://api.anthropic.com/v1/messages"
+API_VERSION = "2023-06-01"
+MAX_TOKENS = 16000
 
 # Regenerate the verdict once spot has moved this far from where it was when the
 # insight was written; the downside buffer it reasoned about is stale by then.
@@ -30,6 +38,71 @@ SPOT_DRIFT_TOLERANCE = 0.02
 # Incremented on every real API call. The cache test asserts against this, which
 # is more reliable than watching a log line.
 API_CALL_COUNT = 0
+
+VERDICTS = ("attractive", "fair", "unattractive")
+
+# Structured output schema. The field descriptions are part of what the model sees,
+# so they carry instructions rather than merely documenting the shape.
+INSIGHT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {
+            "type": "string",
+            "enum": list(VERDICTS),
+            "description": "Your overall assessment of this proposal.",
+        },
+        "headline": {
+            "type": "string",
+            "description": "One sentence under 120 characters summarising the assessment.",
+        },
+        "reasoning": {
+            "type": "string",
+            "description": (
+                "Two to four sentences explaining the verdict, citing the given "
+                "metrics by value. Do not recompute anything."
+            ),
+        },
+        "risks": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Two to four specific risks in this particular trade. Include "
+                "unconfirmed earnings as a risk when earnings_status is unknown."
+            ),
+        },
+        "timing_note": {
+            "type": "string",
+            "description": (
+                "One or two sentences on whether now is a sensible moment to sell "
+                "this put, and what would make it a better one."
+            ),
+        },
+        "better_alternative": {
+            "type": "string",
+            "description": (
+                "A concrete alternative strike, expiry or premium that would improve "
+                "the risk/reward, or an empty string if the proposal is already sound."
+            ),
+        },
+        "disagrees_with_guru": {
+            "type": "boolean",
+            "description": (
+                "True if this assessment is materially less favourable than the "
+                "Guru's proposal implies."
+            ),
+        },
+    },
+    "required": [
+        "verdict",
+        "headline",
+        "reasoning",
+        "risks",
+        "timing_note",
+        "better_alternative",
+        "disagrees_with_guru",
+    ],
+    "additionalProperties": False,
+}
 
 SYSTEM_PROMPT = """You are an options analyst reviewing one cash-secured put \
 recommendation for an educational tool. A "Guru" has proposed selling a put; \
@@ -63,47 +136,6 @@ application already carries a disclaimer. Never tell the reader to place a trade
 assess the proposal."""
 
 
-class Insight(BaseModel):
-    """The structured verdict. Field descriptions are part of the prompt."""
-
-    verdict: str = Field(
-        description="Exactly one of: attractive, fair, unattractive."
-    )
-    headline: str = Field(
-        description="One sentence, under 120 characters, summarising the assessment."
-    )
-    reasoning: str = Field(
-        description=(
-            "Two to four sentences explaining the verdict, citing the given metrics "
-            "by value. Do not recompute anything."
-        )
-    )
-    risks: list[str] = Field(
-        description=(
-            "Two to four specific risks in this particular trade. Include unconfirmed "
-            "earnings as a risk when earnings_status is unknown."
-        )
-    )
-    timing_note: str = Field(
-        description=(
-            "One or two sentences on whether now is a sensible moment to sell this "
-            "put, and what would make it a better one."
-        )
-    )
-    better_alternative: str = Field(
-        description=(
-            "A concrete alternative strike, expiry or premium that would improve the "
-            "risk/reward, or the empty string if the proposal is already sound."
-        )
-    )
-    disagrees_with_guru: bool = Field(
-        description=(
-            "True if this assessment is materially less favourable than the Guru's "
-            "proposal implies."
-        )
-    )
-
-
 class InsightUnavailable(RuntimeError):
     """Raised when a verdict cannot be produced. Callers render the metrics alone."""
 
@@ -111,26 +143,10 @@ class InsightUnavailable(RuntimeError):
 def api_key() -> str:
     """The key, from the process environment or a Worker secret binding.
 
-    Workers have no os.environ, so secrets are injected into it by the entry
-    point before the app handles a request - see src/worker.py.
+    Workers have no process environment, so secrets are injected into os.environ
+    by the entry point before the app handles a request - see src/worker.py.
     """
     return os.environ.get("ANTHROPIC_API_KEY", "").strip()
-
-
-def _client():
-    try:
-        import anthropic
-    except ImportError as exc:  # pragma: no cover
-        raise InsightUnavailable("The anthropic package is not installed.") from exc
-
-    if not api_key():
-        raise InsightUnavailable(
-            "ANTHROPIC_API_KEY is not set, so the AI insight is unavailable. "
-            "The computed metrics below do not depend on it."
-        )
-    # Async client: on Cloudflare Workers there is no thread to block, and the
-    # SDK routes through a fetch-based transport there.
-    return anthropic.AsyncAnthropic(api_key=api_key())
 
 
 def build_bundle(rec, metrics_obj, earnings_result: dict) -> dict:
@@ -175,8 +191,6 @@ def build_bundle(rec, metrics_obj, earnings_result: dict) -> dict:
 
 
 def _render_prompt(bundle: dict) -> str:
-    import json
-
     return (
         "Assess this cash-secured put proposal.\n\nMETRICS\n"
         + json.dumps(bundle, indent=2)
@@ -185,38 +199,69 @@ def _render_prompt(bundle: dict) -> str:
 
 
 async def generate(bundle: dict) -> dict:
-    """Call Claude once and return the validated verdict as a plain dict."""
+    """Call the Messages API once and return the validated verdict as a dict."""
     global API_CALL_COUNT
 
-    client = _client()
+    key = api_key()
+    if not key:
+        raise InsightUnavailable(
+            "ANTHROPIC_API_KEY is not set, so the AI insight is unavailable. "
+            "The computed metrics below do not depend on it."
+        )
+
+    body = {
+        "model": MODEL,
+        "max_tokens": MAX_TOKENS,
+        "system": SYSTEM_PROMPT,
+        "messages": [{"role": "user", "content": _render_prompt(bundle)}],
+        "thinking": {"type": "adaptive"},
+        "output_config": {"format": {"type": "json_schema", "schema": INSIGHT_SCHEMA}},
+    }
+
     API_CALL_COUNT += 1
+    try:
+        response = await fetching.post_json(
+            API_URL,
+            body,
+            headers={"x-api-key": key, "anthropic-version": API_VERSION},
+        )
+    except fetching.FetchError as exc:
+        raise InsightUnavailable(f"Could not reach the Anthropic API: {exc}") from exc
+
+    if not response.ok:
+        raise InsightUnavailable(
+            f"The Anthropic API returned HTTP {response.status_code}."
+        )
 
     try:
-        response = await client.beta.messages.parse(
-            model=MODEL,
-            max_tokens=16000,
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": _render_prompt(bundle)}],
-            output_format=Insight,
-            thinking={"type": "adaptive"},
-            # Opus 5 can decline a request outright; routing by refusal category
-            # keeps the feature working without us maintaining a model list.
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-        )
-    except Exception as exc:  # surface as a soft failure, never a 500
-        raise InsightUnavailable(f"The insight request failed: {exc}") from exc
+        data = response.json()
+    except ValueError as exc:
+        raise InsightUnavailable("The Anthropic API returned invalid JSON.") from exc
 
-    if getattr(response, "stop_reason", None) == "refusal":
+    if data.get("stop_reason") == "refusal":
         raise InsightUnavailable("The model declined to assess this proposal.")
 
-    parsed = getattr(response, "parsed_output", None)
-    if parsed is None:
+    # output_config.format guarantees the first text block is valid JSON.
+    text = next(
+        (b.get("text") for b in data.get("content", []) if b.get("type") == "text"),
+        None,
+    )
+    if not text:
         raise InsightUnavailable("The model returned no structured output.")
 
-    payload = parsed.model_dump()
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        raise InsightUnavailable("The model's structured output was not JSON.") from exc
+
     verdict = str(payload.get("verdict", "")).strip().lower()
-    payload["verdict"] = verdict if verdict in {"attractive", "fair", "unattractive"} else "fair"
+    payload["verdict"] = verdict if verdict in VERDICTS else "fair"
+    payload.setdefault("headline", "")
+    payload.setdefault("reasoning", "")
+    payload.setdefault("risks", [])
+    payload.setdefault("timing_note", "")
+    payload.setdefault("better_alternative", "")
+    payload["disagrees_with_guru"] = bool(payload.get("disagrees_with_guru"))
     return payload
 
 
@@ -231,9 +276,7 @@ async def get_or_create(rec, metrics_obj, earnings_result: dict, force: bool = F
 
     if cached and not force:
         prior_spot = cached["spot_at_insight"]
-        drift = (
-            abs(metrics_obj.spot - prior_spot) / prior_spot if prior_spot else 1.0
-        )
+        drift = abs(metrics_obj.spot - prior_spot) / prior_spot if prior_spot else 1.0
         if drift <= SPOT_DRIFT_TOLERANCE:
             return {
                 "payload": cached["payload"],

@@ -7,9 +7,11 @@
   "observability": { "enabled": true },
   "d1_databases": [
     {
+      // src/worker.py reads env.DB, so the binding name stays "DB" even though
+      // `wrangler d1 create` suggests naming it after the database.
       "binding": "DB",
       "database_name": "stock-options-insights",
-      "database_id": "PLACEHOLDER_SET_BY_WRANGLER_D1_CREATE",
+      "database_id": "3c9cabb0-bc0d-4e59-b953-f75e9480b222",
       "migrations_dir": "migrations"
     }
   ]
