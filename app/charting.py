@@ -10,11 +10,52 @@ has before it reaches the strike.
 from __future__ import annotations
 
 VIEW_W = 900
-VIEW_H = 320
+# Chosen so the viewBox aspect ratio is close to the rendered one (the CSS gives
+# the svg a 300px height in a ~1000px column). With preserveAspectRatio="none"
+# the two axes scale independently, and a mismatched ratio visibly stretches the
+# label text.
+VIEW_H = 260
 PAD_L = 8
 PAD_R = 8
 PAD_T = 14
-PAD_B = 26
+PAD_B = 22
+
+# Minimum vertical separation between two rule labels, in viewBox units. Strike
+# and breakeven are only a premium apart, so on a wide price range their labels
+# land on top of each other unless they are pushed apart.
+#
+# The 11px label renders as a ~16px line box, and the vertical scale here is
+# VIEW_H -> ~300px, so 14 units left the two boxes exactly touching. 17 gives a
+# couple of pixels of real clearance.
+MIN_LABEL_GAP = 17.0
+
+
+def _space_labels(rules, top: float, bottom: float) -> None:
+    """Give each rule a `label_y` that does not collide with its neighbours.
+
+    The dashed lines stay exactly where the price says they belong; only the text
+    moves. Strike and breakeven differ by just the premium, so on a wide price
+    range their labels would otherwise be drawn on top of one another and neither
+    would be readable.
+    """
+    for rule in rules:
+        rule["label_y"] = rule["y"] - 5  # default: just above the line
+
+    ordered = sorted(rules, key=lambda r: r["label_y"])
+    for i in range(1, len(ordered)):
+        gap = ordered[i]["label_y"] - ordered[i - 1]["label_y"]
+        if gap < MIN_LABEL_GAP:
+            ordered[i]["label_y"] = ordered[i - 1]["label_y"] + MIN_LABEL_GAP
+
+    # Keep the whole stack inside the plot area, shifting up if it overflowed.
+    if ordered and ordered[-1]["label_y"] > bottom:
+        shift = ordered[-1]["label_y"] - bottom
+        for rule in ordered:
+            rule["label_y"] -= shift
+    if ordered and ordered[0]["label_y"] < top:
+        shift = top - ordered[0]["label_y"]
+        for rule in ordered:
+            rule["label_y"] += shift
 
 
 def geometry(bars, strike=None, breakeven=None) -> dict:
@@ -60,6 +101,7 @@ def geometry(bars, strike=None, breakeven=None) -> dict:
         rules.append({"label": "strike", "value": strike, "y": y_of(strike)})
     if breakeven is not None:
         rules.append({"label": "breakeven", "value": breakeven, "y": y_of(breakeven)})
+    _space_labels(rules, PAD_T, PAD_T + plot_h)
 
     dated = [b for b in bars if b.get("close") is not None]
     return {

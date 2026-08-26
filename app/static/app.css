@@ -65,8 +65,17 @@ code { background: var(--panel-2); padding: .1em .35em; border-radius: 4px; font
 main { max-width: var(--max); margin: 0 auto; padding: 1.75rem 1.25rem 3rem; }
 .stack { display: flex; flex-direction: column; gap: 1.25rem; }
 .narrow { max-width: 520px; }
-.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1.5rem; flex-wrap: wrap; }
+/* Stacked by default: a heading with a description below it. Only the pages that
+   pair a heading with a live price go two-column, and they are the ones with a
+   .quote-price child. (Setting flex-basis:100% on the paragraph instead does not
+   work - max-width clamps its hypothetical size, so it still fits on the line.) */
+.page-head { display: block; }
+.page-head:has(> .quote-price) {
+  display: flex; justify-content: space-between; align-items: flex-start;
+  gap: .3rem 1.5rem; flex-wrap: wrap;
+}
 .page-head .muted { max-width: 62ch; }
+.page-head h1 + .muted { margin-top: .15rem; }
 
 footer {
   border-top: 1px solid var(--edge);

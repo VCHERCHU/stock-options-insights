@@ -19,7 +19,7 @@
       <line class="rule rule-{{ rule.label }}"
             x1="{{ geo.plot_left }}" x2="{{ geo.plot_right }}"
             y1="{{ '%.2f'|format(rule.y) }}" y2="{{ '%.2f'|format(rule.y) }}"/>
-      <text class="rule-label" x="{{ geo.plot_left + 6 }}" y="{{ '%.2f'|format(rule.y - 5) }}">
+      <text class="rule-label" x="{{ geo.plot_left + 6 }}" y="{{ '%.2f'|format(rule.label_y) }}">
         {{ rule.label }} {{ rule.value | money }}
       </text>
     {% endfor %}

@@ -42,9 +42,11 @@ def _pct(value, places: int = 1) -> str:
 
 
 def _money(value) -> str:
+    """Format as currency, with the sign outside the symbol (-$1.00, not $-1.00)."""
     if value is None:
         return "n/a"
-    return f"${value:,.2f}"
+    sign = "-" if value < 0 else ""
+    return f"{sign}${abs(value):,.2f}"
 
 
 templates.env.filters["pct"] = _pct
