@@ -1,5 +1,8 @@
 """Routes only. Maths lives in metrics.py, SQL in db.py, fetching in market.py.
 
+Everything is async, because this app runs on Cloudflare Workers as well as
+locally, and D1 is only reachable from async code.
+
 Two rules this file enforces:
   - No route edits or deletes a posted recommendation. Settlement and the
     closed-early note are the only mutations, and both are append-only in spirit.
@@ -14,17 +17,15 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import auth, charting, config, db, earnings, insight, market, metrics
+from . import auth, backend, charting, config, db, earnings, insight, market, metrics
 
 config.load_env()
 
 BASE_DIR = Path(__file__).resolve().parent
 
 app = FastAPI(title="Stock Options Insights", docs_url="/api/docs")
-app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 DISCLAIMER = (
@@ -54,19 +55,48 @@ templates.env.filters["money"] = _money
 templates.env.globals["DISCLAIMER"] = DISCLAIMER
 
 
-@app.on_event("startup")
-def _startup() -> None:
-    db.init_db()
+# The stylesheet is served from a route rather than a static mount, because
+# Workers has no filesystem-backed StaticFiles.
+#
+# It lives at templates/app_css.html - an odd name earned the hard way. Wrangler
+# lists bundled non-Python files as attached modules, but only some extensions are
+# actually written to the Python filesystem: every .html file under templates/
+# appears, while a .css file did not exist at runtime at all. So the stylesheet
+# wears an .html extension to get shipped, and is read as plain text rather than
+# rendered, so Jinja never tries to parse braces in the CSS.
+#
+# Read on first request, not at import: bundled files are not on the filesystem
+# yet while modules are still importing, and reading eagerly kills the Worker
+# before it serves anything.
+_CSS_CACHE = None
+CSS_TEMPLATE = "app_css.html"
+
+
+def _css() -> str:
+    global _CSS_CACHE
+    if _CSS_CACHE is None:
+        _CSS_CACHE = (BASE_DIR / "templates" / CSS_TEMPLATE).read_text(encoding="utf-8")
+    return _CSS_CACHE
+
+
+@app.get("/static/app.css")
+async def stylesheet():
+    from fastapi.responses import Response
+
+    return Response(
+        _css(),
+        media_type="text/css",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 def render(request: Request, template: str, status_code: int = 200, **extra):
     """Render a template with the base context.
 
-    Every page needs the signed-in user, so it is added here rather than in each
-    route. Keeping the TemplateResponse call in one place also means Starlette's
-    argument order is stated once instead of eight times.
+    The signed-in user is resolved by the caller and passed in as `user`, because
+    reading the session is now async and templates cannot await.
     """
-    context = {"user": auth.read_session(request)}
+    context = {}
     context.update(extra)
     return templates.TemplateResponse(
         request=request, name=template, context=context, status_code=status_code
@@ -77,11 +107,11 @@ def render(request: Request, template: str, status_code: int = 200, **extra):
 
 
 @app.get("/healthz")
-def healthz() -> dict:
+async def healthz() -> dict:
     return {
         "status": "ok",
-        "db": str(db.db_path()),
-        "insight_configured": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
+        "backend": backend.get_backend().name,
+        "insight_configured": bool(insight.api_key()),
     }
 
 
@@ -89,19 +119,22 @@ def healthz() -> dict:
 
 
 @app.get("/login", response_class=HTMLResponse)
-def login_form(request: Request, error: str = ""):
-    return render(request, "login.html", error=error)
+async def login_form(request: Request, error: str = ""):
+    return render(request, "login.html", user=await auth.read_session(request), error=error)
 
 
 @app.post("/login")
-def login_submit(request: Request, username: str = Form(...), password: str = Form(...)):
-    user = db.get_user_by_username(username)
+async def login_submit(
+    request: Request, username: str = Form(...), password: str = Form(...)
+):
+    user = await db.get_user_by_username(username)
     if user is None or not auth.verify_password(password, user["pw_hash"]):
         # One message for both cases, so the form cannot be used to enumerate users.
         return render(
             request,
             "login.html",
             status_code=status.HTTP_401_UNAUTHORIZED,
+            user=None,
             error="Incorrect username or password.",
         )
 
@@ -118,7 +151,7 @@ def login_submit(request: Request, username: str = Form(...), password: str = Fo
 
 
 @app.post("/logout")
-def logout():
+async def logout():
     response = RedirectResponse("/", status_code=status.HTTP_303_SEE_OTHER)
     response.delete_cookie(auth.COOKIE_NAME)
     return response
@@ -128,13 +161,18 @@ def logout():
 
 
 @app.get("/", response_class=HTMLResponse)
-def board(request: Request):
+async def board(request: Request):
     """The active board: every open call, soonest expiry first."""
     cards = [
-        {"rec": rec, "summary": _summarise(rec)} for rec in db.list_open_recommendations()
+        {"rec": rec, "summary": _summarise(rec)}
+        for rec in await db.list_open_recommendations()
     ]
     return render(
-        request, "board.html", cards=cards, symbols=db.list_symbols_with_history()
+        request,
+        "board.html",
+        user=await auth.read_session(request),
+        cards=cards,
+        symbols=await db.list_symbols_with_history(),
     )
 
 
@@ -159,41 +197,46 @@ def _summarise(rec) -> dict:
 
 
 @app.get("/chart", response_class=HTMLResponse)
-def chart(request: Request, symbol: str = "AAPL", range_key: str = market.DEFAULT_RANGE):
+async def chart(
+    request: Request, symbol: str = "AAPL", range_key: str = market.DEFAULT_RANGE
+):
     """Feature #1. Open to everyone, signed in or not."""
     error = ""
     payload = None
     try:
-        payload = market.get_chart(symbol, range_key)
+        payload = await market.get_chart(symbol, range_key)
     except market.MarketError as exc:
         error = str(exc)
 
     return render(
         request,
         "chart.html",
+        user=await auth.read_session(request),
         symbol=(symbol or "").strip().upper(),
         payload=payload,
         geo=charting.geometry(payload["bars"]) if payload else {"empty": True},
         error=error,
         range_key=range_key if range_key in market.RANGES else market.DEFAULT_RANGE,
         ranges=market.RANGES,
-        open_calls=db.list_open_for_symbol(symbol) if payload else [],
+        open_calls=await db.list_open_for_symbol(symbol) if payload else [],
     )
 
 
 @app.get("/history/{symbol}", response_class=HTMLResponse)
-def history(request: Request, symbol: str):
+async def history(request: Request, symbol: str):
     """The archive: a contract leaves the board at expiry and lands here with its outcome."""
     symbol = (symbol or "").strip().upper()
     rows = [
-        {"rec": rec, "outcome": _outcome(rec)} for rec in db.list_settled_for_symbol(symbol)
+        {"rec": rec, "outcome": _outcome(rec)}
+        for rec in await db.list_settled_for_symbol(symbol)
     ]
     return render(
         request,
         "history.html",
+        user=await auth.read_session(request),
         symbol=symbol,
         rows=rows,
-        open_calls=db.list_open_for_symbol(symbol),
+        open_calls=await db.list_open_for_symbol(symbol),
     )
 
 
@@ -236,26 +279,34 @@ def _outcome(rec) -> dict:
 
 
 @app.get("/scoreboard", response_class=HTMLResponse)
-def scoreboard(request: Request):
-    return render(request, "scoreboard.html", rows=db.guru_scoreboard())
+async def scoreboard(request: Request):
+    return render(
+        request,
+        "scoreboard.html",
+        user=await auth.read_session(request),
+        rows=await db.guru_scoreboard(),
+    )
 
 
 # --------------------------------------------------------------- recommendations
 
 
 @app.get("/new", response_class=HTMLResponse)
-def new_form(request: Request, symbol: str = "", guru=Depends(auth.require_role("guru"))):
+async def new_form(
+    request: Request, symbol: str = "", guru=Depends(auth.require_role("guru"))
+):
     quote = None
     error = ""
     if symbol.strip():
         try:
-            quote = market.get_chart(symbol)
+            quote = await market.get_chart(symbol)
         except market.MarketError as exc:
             error = str(exc)
 
     return render(
         request,
         "new.html",
+        user=guru,
         symbol=(symbol or "").strip().upper(),
         quote=quote,
         error=error,
@@ -264,7 +315,7 @@ def new_form(request: Request, symbol: str = "", guru=Depends(auth.require_role(
 
 
 @app.post("/recommendations")
-def create_recommendation(
+async def create_recommendation(
     symbol: str = Form(...),
     strike: float = Form(...),
     premium: float = Form(...),
@@ -294,21 +345,21 @@ def create_recommendation(
     # Freeze the spot at post time. Without this the advice becomes unreadable a
     # week later, because the buffer the Guru was looking at is gone.
     try:
-        spot = market.get_chart(symbol_clean)["spot"]
+        quote = await market.get_chart(symbol_clean)
     except market.MarketError as exc:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
             detail=f"Cannot post without a spot price to freeze: {exc}",
         )
 
-    rec_id = db.create_recommendation(
+    rec_id = await db.create_recommendation(
         guru_id=guru["id"],
         symbol=symbol_clean,
         strike=strike,
         premium=premium,
         expiry=expiry_date,
         contracts=contracts,
-        spot_at_post=spot,
+        spot_at_post=quote["spot"],
         rationale=rationale,
         earnings_flag_manual={"yes": 1, "no": 0}.get(earnings_flag.strip().lower()),
     )
@@ -316,8 +367,8 @@ def create_recommendation(
 
 
 @app.get("/r/{rec_id}", response_class=HTMLResponse)
-def recommendation_detail(request: Request, rec_id: int, refresh_insight: int = 0):
-    rec = db.get_recommendation(rec_id)
+async def recommendation_detail(request: Request, rec_id: int, refresh_insight: int = 0):
+    rec = await db.get_recommendation(rec_id)
     if rec is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="No such recommendation.")
 
@@ -327,12 +378,12 @@ def recommendation_detail(request: Request, rec_id: int, refresh_insight: int = 
     quote = None
     quote_error = ""
     try:
-        quote = market.get_chart(rec["symbol"], "1y")
+        quote = await market.get_chart(rec["symbol"], "1y")
     except market.MarketError as exc:
         quote_error = str(exc)
 
     spot_now = quote["spot"] if quote else rec["spot_at_post"]
-    earnings_result = earnings.earnings_status(
+    earnings_result = await earnings.earnings_status(
         rec["symbol"], expiry, today, rec["earnings_flag_manual"]
     )
 
@@ -359,7 +410,7 @@ def recommendation_detail(request: Request, rec_id: int, refresh_insight: int = 
     ai_error = ""
     if metrics_obj is not None:
         try:
-            ai = insight.get_or_create(
+            ai = await insight.get_or_create(
                 rec, metrics_obj, earnings_result, force=bool(refresh_insight)
             )
         except insight.InsightUnavailable as exc:
@@ -368,6 +419,7 @@ def recommendation_detail(request: Request, rec_id: int, refresh_insight: int = 
     return render(
         request,
         "recommendation.html",
+        user=await auth.read_session(request),
         rec=rec,
         quote=quote,
         quote_error=quote_error,
@@ -386,27 +438,29 @@ def recommendation_detail(request: Request, rec_id: int, refresh_insight: int = 
         earnings=earnings_result,
         ai=ai,
         ai_error=ai_error,
-        comments=db.list_comments(rec_id),
+        comments=await db.list_comments(rec_id),
         outcome=_outcome(rec) if rec["status"] != "open" else None,
         thresholds=metrics.THRESHOLDS,
     )
 
 
 @app.post("/r/{rec_id}/comments")
-def add_comment(rec_id: int, body: str = Form(...), user=Depends(auth.require_user)):
+async def add_comment(rec_id: int, body: str = Form(...), user=Depends(auth.require_user)):
     """Both roles may comment - a Fellow who cannot ask a question is just a subscriber."""
     if not body.strip():
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Comment cannot be empty.")
-    if db.get_recommendation(rec_id) is None:
+    if await db.get_recommendation(rec_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="No such recommendation.")
-    db.add_comment(rec_id, user["id"], body)
+    await db.add_comment(rec_id, user["id"], body)
     return RedirectResponse(f"/r/{rec_id}", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @app.post("/r/{rec_id}/close-early")
-def close_early(rec_id: int, note: str = Form(...), guru=Depends(auth.require_role("guru"))):
+async def close_early(
+    rec_id: int, note: str = Form(...), guru=Depends(auth.require_role("guru"))
+):
     """Append a closed-early note. The contract terms themselves stay untouched."""
-    rec = db.get_recommendation(rec_id)
+    rec = await db.get_recommendation(rec_id)
     if rec is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="No such recommendation.")
     if rec["guru_id"] != guru["id"]:
@@ -414,7 +468,7 @@ def close_early(rec_id: int, note: str = Form(...), guru=Depends(auth.require_ro
             status.HTTP_403_FORBIDDEN, detail="Only the author can close their own call."
         )
     try:
-        db.mark_closed_early(rec_id, note)
+        await db.mark_closed_early(rec_id, note)
     except ValueError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
     return RedirectResponse(f"/r/{rec_id}", status_code=status.HTTP_303_SEE_OTHER)

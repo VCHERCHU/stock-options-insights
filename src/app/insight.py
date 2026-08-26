@@ -108,18 +108,29 @@ class InsightUnavailable(RuntimeError):
     """Raised when a verdict cannot be produced. Callers render the metrics alone."""
 
 
+def api_key() -> str:
+    """The key, from the process environment or a Worker secret binding.
+
+    Workers have no os.environ, so secrets are injected into it by the entry
+    point before the app handles a request - see src/worker.py.
+    """
+    return os.environ.get("ANTHROPIC_API_KEY", "").strip()
+
+
 def _client():
     try:
         import anthropic
     except ImportError as exc:  # pragma: no cover
         raise InsightUnavailable("The anthropic package is not installed.") from exc
 
-    if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+    if not api_key():
         raise InsightUnavailable(
             "ANTHROPIC_API_KEY is not set, so the AI insight is unavailable. "
             "The computed metrics below do not depend on it."
         )
-    return anthropic.Anthropic()
+    # Async client: on Cloudflare Workers there is no thread to block, and the
+    # SDK routes through a fetch-based transport there.
+    return anthropic.AsyncAnthropic(api_key=api_key())
 
 
 def build_bundle(rec, metrics_obj, earnings_result: dict) -> dict:
@@ -173,7 +184,7 @@ def _render_prompt(bundle: dict) -> str:
     )
 
 
-def generate(bundle: dict) -> dict:
+async def generate(bundle: dict) -> dict:
     """Call Claude once and return the validated verdict as a plain dict."""
     global API_CALL_COUNT
 
@@ -181,7 +192,7 @@ def generate(bundle: dict) -> dict:
     API_CALL_COUNT += 1
 
     try:
-        response = client.beta.messages.parse(
+        response = await client.beta.messages.parse(
             model=MODEL,
             max_tokens=16000,
             system=SYSTEM_PROMPT,
@@ -209,14 +220,14 @@ def generate(bundle: dict) -> dict:
     return payload
 
 
-def get_or_create(rec, metrics_obj, earnings_result: dict, force: bool = False) -> dict:
+async def get_or_create(rec, metrics_obj, earnings_result: dict, force: bool = False) -> dict:
     """Cached entry point. Returns {payload, model, created_at, cached, drift}.
 
     A cached verdict is reused unless spot has drifted more than
     SPOT_DRIFT_TOLERANCE from where it stood when the verdict was written.
     """
     rec_id = rec["id"]
-    cached = db.get_insight(rec_id)
+    cached = await db.get_insight(rec_id)
 
     if cached and not force:
         prior_spot = cached["spot_at_insight"]
@@ -233,8 +244,8 @@ def get_or_create(rec, metrics_obj, earnings_result: dict, force: bool = False) 
             }
 
     bundle = build_bundle(rec, metrics_obj, earnings_result)
-    payload = generate(bundle)
-    db.put_insight(rec_id, payload, MODEL, metrics_obj.spot)
+    payload = await generate(bundle)
+    await db.put_insight(rec_id, payload, MODEL, metrics_obj.spot)
     return {
         "payload": payload,
         "model": MODEL,

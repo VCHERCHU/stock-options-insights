@@ -26,9 +26,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-import httpx
-
-from . import db
+from . import db, fetching
 
 CALENDAR_URL = "https://api.nasdaq.com/api/calendar/earnings"
 SOURCE = "nasdaq"
@@ -40,14 +38,6 @@ DENSE_HORIZON_DAYS = 14
 
 # Nothing useful is published past this, so the backfill stops here.
 BACKFILL_HORIZON_DAYS = 45
-
-_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-    ),
-    "Accept": "application/json",
-}
 
 YES, NO, UNKNOWN = "yes", "no", "unknown"
 
@@ -71,7 +61,7 @@ def business_days(start: dt.date, end: dt.date):
     return days
 
 
-def fetch_calendar_day(day: dt.date) -> int:
+async def fetch_calendar_day(day: dt.date) -> int:
     """Fetch one calendar day into the DB. Returns the number of rows stored.
 
     A day is recorded in earnings_fetch_log ONLY when the endpoint actually
@@ -81,17 +71,18 @@ def fetch_calendar_day(day: dt.date) -> int:
     and continues to count as unknown.
     """
     try:
-        response = httpx.get(
-            CALENDAR_URL,
-            params={"date": day.isoformat()},
-            headers=_HEADERS,
-            timeout=25.0,
-            follow_redirects=True,
+        response = await fetching.get(
+            CALENDAR_URL, params={"date": day.isoformat()}, timeout=25.0
         )
-        response.raise_for_status()
-        body = response.json()
-    except httpx.HTTPError as exc:
+    except fetching.FetchError as exc:
         raise EarningsFetchError(f"Could not reach the earnings calendar: {exc}") from exc
+
+    if not response.ok:
+        raise EarningsFetchError(
+            f"The earnings calendar returned HTTP {response.status_code}."
+        )
+    try:
+        body = response.json()
     except ValueError as exc:
         raise EarningsFetchError("The earnings calendar returned invalid JSON.") from exc
 
@@ -106,14 +97,14 @@ def fetch_calendar_day(day: dt.date) -> int:
         symbol = (row.get("symbol") or "").strip().upper()
         if not symbol:
             continue
-        db.upsert_earnings(symbol, day.isoformat(), SOURCE)
+        await db.upsert_earnings(symbol, day.isoformat(), SOURCE)
         stored += 1
 
-    db.record_calendar_fetch(day.isoformat(), stored)
+    await db.record_calendar_fetch(day.isoformat(), stored)
     return stored
 
 
-def backfill(asof: dt.date = None, horizon_days: int = BACKFILL_HORIZON_DAYS) -> dict:
+async def backfill(asof: dt.date = None, horizon_days: int = BACKFILL_HORIZON_DAYS) -> dict:
     """Pull the next `horizon_days` of business days. Safe to re-run."""
     asof = asof or dt.date.today()
     end = asof + dt.timedelta(days=horizon_days)
@@ -121,11 +112,11 @@ def backfill(asof: dt.date = None, horizon_days: int = BACKFILL_HORIZON_DAYS) ->
 
     for day in business_days(asof - dt.timedelta(days=1), end):
         try:
-            stored = fetch_calendar_day(day)
+            stored = await fetch_calendar_day(day)
         except EarningsFetchError as exc:
             summary["errors"].append(f"{day.isoformat()}: {exc}")
             continue
-        if stored == 0 and day.isoformat() not in db.calendar_days_fetched(day, day):
+        if stored == 0 and day.isoformat() not in await db.calendar_days_fetched(day, day):
             summary["days_unavailable"] += 1
         else:
             summary["days_fetched"] += 1
@@ -133,7 +124,7 @@ def backfill(asof: dt.date = None, horizon_days: int = BACKFILL_HORIZON_DAYS) ->
     return summary
 
 
-def earnings_status(
+async def earnings_status(
     symbol: str,
     expiry: dt.date,
     asof: dt.date = None,
@@ -174,7 +165,7 @@ def earnings_status(
             "source": SOURCE,
         }
 
-    found = db.earnings_dates_between(symbol, asof + dt.timedelta(days=1), expiry)
+    found = await db.earnings_dates_between(symbol, asof + dt.timedelta(days=1), expiry)
     if found:
         return {
             "status": YES,
@@ -186,7 +177,7 @@ def earnings_status(
     # Nothing found. Whether that means "no" or "unknown" depends entirely on
     # whether we can trust the coverage over this window.
     wanted = business_days(asof, expiry)
-    fetched = db.calendar_days_fetched(asof, expiry)
+    fetched = await db.calendar_days_fetched(asof, expiry)
     missing = [d for d in wanted if d.isoformat() not in fetched]
 
     if missing:

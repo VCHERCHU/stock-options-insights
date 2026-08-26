@@ -9,7 +9,9 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# The app package lives under src/ so that the Cloudflare bundler,
+# which only ships files beneath the entry point, picks it up.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from app import charting  # noqa: E402
 

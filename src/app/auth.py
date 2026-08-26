@@ -96,7 +96,7 @@ def issue_session(user_id: int) -> str:
     return _serializer().dumps({"uid": int(user_id)})
 
 
-def read_session(request: Request):
+async def read_session(request: Request):
     """Return the signed-in user row, or None. Role always comes from the DB."""
     raw = request.cookies.get(COOKIE_NAME)
     if not raw:
@@ -108,11 +108,11 @@ def read_session(request: Request):
     uid = data.get("uid")
     if not isinstance(uid, int):
         return None
-    return db.get_user(uid)
+    return await db.get_user(uid)
 
 
-def require_user(request: Request):
-    user = read_session(request)
+async def require_user(request: Request):
+    user = await read_session(request)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in to continue."
@@ -127,8 +127,8 @@ def require_role(*roles: str):
     gets 403, not a redirect, so the restriction is testable.
     """
 
-    def _guard(request: Request):
-        user = require_user(request)
+    async def _guard(request: Request):
+        user = await require_user(request)
         if user["role"] not in roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

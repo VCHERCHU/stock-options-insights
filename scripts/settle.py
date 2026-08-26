@@ -12,11 +12,14 @@ itself would settle.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import datetime as dt
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# The app package lives under src/ so that the Cloudflare bundler,
+# which only ships files beneath the entry point, picks it up.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from app import config  # noqa: E402
 
@@ -25,11 +28,11 @@ config.load_env()
 from app import db, market  # noqa: E402
 
 
-def settle_one(rec, dry_run: bool = False) -> str:
+async def settle_one(rec, dry_run: bool = False) -> str:
     expiry = dt.date.fromisoformat(rec["expiry"])
     symbol = rec["symbol"]
     try:
-        close = market.close_on_or_before(symbol, expiry)
+        close = await market.close_on_or_before(symbol, expiry)
     except market.MarketError as exc:
         return f"  #{rec['id']:<4} {symbol:6} SKIPPED - {exc}"
 
@@ -49,13 +52,13 @@ def settle_one(rec, dry_run: bool = False) -> str:
         return f"  #{rec['id']:<4} {symbol:6} WOULD {status:12} {detail}"
 
     try:
-        db.settle_recommendation(rec["id"], close, status)
+        await db.settle_recommendation(rec["id"], close, status)
     except ValueError as exc:
         return f"  #{rec['id']:<4} {symbol:6} SKIPPED - {exc}"
     return f"  #{rec['id']:<4} {symbol:6} {status:12} {detail}"
 
 
-def main() -> int:
+async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
@@ -65,17 +68,17 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    db.init_db()
+    await db.init_db()
     asof = dt.date.fromisoformat(args.asof) if args.asof else dt.date.today()
 
-    due = db.list_due_for_settlement(asof)
+    due = await db.list_due_for_settlement(asof)
     if not due:
         print(f"Nothing to settle as of {asof.isoformat()}.")
         return 0
 
     print(f"Settling {len(due)} contract(s) expired before {asof.isoformat()}:")
     for rec in due:
-        print(settle_one(rec, dry_run=args.dry_run))
+        print(await settle_one(rec, dry_run=args.dry_run))
 
     if args.dry_run:
         print("\nDry run - nothing was written.")
@@ -83,4 +86,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(asyncio.run(main()))

@@ -1,0 +1,32 @@
+[project]
+name = "stock-options-insights"
+version = "0.1.0"
+description = "Cash-secured put decision support - educational only."
+requires-python = ">=3.13"
+
+# The runtime set. Every one of these is verified to import under Pyodide on
+# Cloudflare Workers, so the list is shared by both deployments rather than split.
+#
+# uvicorn is deliberately absent: uvicorn[standard] pulls httptools and uvloop,
+# which are native and have no Emscripten wheels, and the Worker supplies its own
+# ASGI server. It lives in the `local` extra instead.
+#
+# This file is the single source of dependencies - pywrangler refuses to run while
+# a requirements.txt also exists, and one list cannot drift from the other.
+dependencies = [
+    "fastapi",
+    "jinja2",
+    "itsdangerous",
+    "httpx",
+    "pydantic",
+    "anthropic",
+    "python-multipart",
+]
+
+[project.optional-dependencies]
+# Local development only: the ASGI server the Worker does not need.
+local = ["uvicorn[standard]"]
+
+[dependency-groups]
+# The Cloudflare toolchain: pywrangler plus the Workers runtime SDK.
+dev = ["workers-py", "workers-runtime-sdk"]

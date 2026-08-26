@@ -1,5 +1,6 @@
 # secrets
 .env
+.dev.vars
 
 # database
 *.db
@@ -10,8 +11,19 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-cf/
+.venv-workers/
 venv/
 *.egg-info/
+
+# cloudflare / node
+node_modules/
+.wrangler/
+python_modules/
+
+# scratch
+*.log
+chart.html
 
 # editors / os
 .vscode/

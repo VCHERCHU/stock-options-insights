@@ -16,15 +16,20 @@ a lucky one.
 
 ```bash
 python -m venv .venv
-.venv/Scripts/python -m pip install -r requirements.txt   # Linux/macOS: .venv/bin/python
+.venv/Scripts/python -m pip install -e ".[local]"    # Linux/macOS: .venv/bin/python
 
 cp .env.example .env          # then fill it in - see below
-.venv/Scripts/python scripts/seed.py                       # creates a Guru and a Fellow
-.venv/Scripts/python scripts/refresh_earnings.py           # pull the earnings calendar
-.venv/Scripts/python -m uvicorn app.main:app --reload --port 8791
+.venv/Scripts/python scripts/seed.py                 # creates a Guru and a Fellow
+.venv/Scripts/python scripts/refresh_earnings.py     # pull the earnings calendar
+PYTHONPATH=src .venv/Scripts/python -m uvicorn app.main:app --reload --port 8791
 ```
 
 Then open <http://127.0.0.1:8791>.
+
+Dependencies live in `pyproject.toml`, not `requirements.txt` - pywrangler refuses
+to run while both exist, and one list cannot drift from the other. `uvicorn` sits
+in the `local` extra because its native deps have no Emscripten wheels and the
+Worker brings its own ASGI server.
 
 `.env` needs two values:
 
@@ -43,7 +48,7 @@ and the AI panel says it is unconfigured.
 .venv/Scripts/python -m unittest discover -s tests
 ```
 
-81 tests, stdlib `unittest`, no network. The metrics tests assert hand-computed
+105 tests, stdlib `unittest`, no network. The metrics tests assert hand-computed
 values (with the arithmetic written out in comments) rather than whatever the code
 happens to return.
 
@@ -58,21 +63,31 @@ happens to return.
 ## How it is put together
 
 ```
-app/
-  main.py      routes only
-  db.py        every SQL statement in the project
-  auth.py      scrypt hashing, signed session cookie, role guard
-  market.py    price fetch + 15-minute cache
-  earnings.py  earnings calendar + the three-state answer
-  metrics.py   the maths - pure functions, no I/O
-  charting.py  close series -> SVG geometry
-  insight.py   metrics -> Claude -> cached verdict
-  config.py    .env loader (30 lines, no dependency)
+src/
+  worker.py         Cloudflare entry point: binds D1, loads secrets, calls the app
+  app/
+    main.py         routes only
+    db.py           every SQL statement in the project
+    backend.py      one SQL layer, two engines: local SQLite or Cloudflare D1
+    fetching.py     outbound HTTP that keeps its User-Agent on both runtimes
+    auth.py         scrypt hashing, signed session cookie, role guard
+    market.py       price fetch + 15-minute cache
+    earnings.py     earnings calendar + the three-state answer
+    metrics.py      the maths - pure functions, no I/O
+    charting.py     close series -> SVG geometry
+    insight.py      metrics -> Claude -> cached verdict
+    config.py       .env loader (30 lines, no dependency)
+    templates/      including app_css.html - see "Two Workers quirks" below
+migrations/
+  0001_init.sql     the schema, shared by SQLite and D1
 scripts/
   seed.py             create a Guru and a Fellow
   settle.py           settle expired contracts against the market close
   refresh_earnings.py backfill the earnings calendar (run daily)
 ```
+
+The app package lives under `src/` because the Cloudflare bundler only ships files
+beneath the entry point.
 
 ### Data reality shapes the design
 
@@ -134,12 +149,66 @@ prefix.
 No order execution, no broker integration, no real-time quotes, no greeks from
 market data, no multi-leg strategies, no backtesting, no payments.
 
-## Deploying
+## Deploying to Cloudflare Workers
 
-The app is written to be deployable but has not been deployed. Before it is:
+The app runs on Cloudflare Workers (Python, still beta) with D1 for storage. The
+same code runs locally on SQLite - see `app/backend.py`.
 
-1. Set `SESSION_SECRET` and `COOKIE_SECURE=true` in the host's environment.
-2. **Replace SQLite.** Free-tier container disks are usually ephemeral, so
-   `data.db` will vanish on restart and take every Guru call with it. All SQL lives
-   in `db.py` for exactly this swap.
-3. Schedule `scripts/refresh_earnings.py` and `scripts/settle.py` daily.
+```bash
+# one-off: authenticate, create the database, set secrets
+npx wrangler login
+npx wrangler d1 create stock-options-insights     # paste database_id into wrangler.jsonc
+npx wrangler d1 migrations apply DB --remote
+npx wrangler secret put SESSION_SECRET            # python -c "import secrets; print(secrets.token_urlsafe(48))"
+npx wrangler secret put ANTHROPIC_API_KEY
+
+# deploy
+uv run pywrangler deploy
+```
+
+Local Worker development, against a local D1:
+
+```bash
+uv sync
+npx wrangler d1 migrations apply DB --local
+uv run pywrangler dev --port 8799
+```
+
+Put `SESSION_SECRET` in `.dev.vars` for local Worker runs (it is gitignored).
+
+### Two Workers quirks worth knowing
+
+Both cost real debugging time, so they are documented rather than rediscovered.
+
+**Bundled non-Python files: `.html` is written to the filesystem, `.css` is not.**
+Wrangler lists both as attached modules, but at runtime `app/templates/` contained
+every `.html` file while `app/static/` did not exist at all. That is why the
+stylesheet is `templates/app_css.html` - it wears an `.html` extension to get
+shipped, and is read as text rather than rendered so Jinja never parses the CSS.
+Bundled files also are not on the filesystem yet while modules are still
+importing, so the stylesheet is read on first request, not at import.
+
+**Workers drops the `User-Agent` header from httpx requests.** Yahoo and Nasdaq
+both answer 429 without a browser User-Agent. Measured from inside a Worker, an
+httpx request carrying a User-Agent arrived as `host, accept-encoding, accept,
+x-forwarded-proto` - the header is silently stripped, because fetch treats it as
+forbidden. The platform's own `fetch` keeps it, and the same Yahoo call then
+returns 200. `app/fetching.py` picks the right one per runtime.
+
+Other custom headers are unaffected - `x-api-key`, `anthropic-version` and
+`content-type` all arrive intact - so the Anthropic SDK needs none of this and
+keeps using httpx directly.
+
+### Verified on Workers
+
+Against a local D1, with live upstream data: chart renders with a delayed-quote
+label, a Fellow POSTing to `/recommendations` gets 403, a Guru's call persists and
+round-trips, comments persist, and the board, history and scoreboard all render.
+
+### Scheduled work
+
+`scripts/refresh_earnings.py` and `scripts/settle.py` still need to run daily.
+They are plain Python against the local SQLite path; running them against D1 means
+either a Cron Trigger in the Worker or `wrangler d1 execute --remote`. Not wired up
+yet - the earnings answer degrades to "could not confirm" until it is, which is
+the honest failure mode rather than a wrong one.

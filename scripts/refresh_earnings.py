@@ -11,11 +11,14 @@ less useful than knowing.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import datetime as dt
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# The app package lives under src/ so that the Cloudflare bundler,
+# which only ships files beneath the entry point, picks it up.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from app import config  # noqa: E402
 
@@ -24,16 +27,16 @@ config.load_env()
 from app import db, earnings  # noqa: E402
 
 
-def main() -> int:
+async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, default=earnings.BACKFILL_HORIZON_DAYS)
     args = parser.parse_args()
 
-    db.init_db()
+    await db.init_db()
     today = dt.date.today()
     print(f"Fetching the earnings calendar for the next {args.days} days from {today}...")
 
-    summary = earnings.backfill(today, args.days)
+    summary = await earnings.backfill(today, args.days)
 
     print(f"  days fetched      : {summary['days_fetched']}")
     print(f"  company rows      : {summary['rows_stored']}")
@@ -51,4 +54,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(asyncio.run(main()))

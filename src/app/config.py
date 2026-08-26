@@ -10,7 +10,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+# src/app/config.py -> src/app -> src -> repo root
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def load_env(path: Path = None) -> list:

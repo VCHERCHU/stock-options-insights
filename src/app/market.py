@@ -15,22 +15,14 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-import httpx
-
-from . import db
+from . import db, fetching
 
 CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 CACHE_TTL_SECONDS = 15 * 60
 QUOTE_DELAY_NOTE = "Delayed quote - refreshed at most every 15 minutes."
 
-# Yahoo rejects the default httpx user agent.
-_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-    ),
-    "Accept": "application/json",
-}
+# Yahoo answers 429 to anything without a browser User-Agent - see app.fetching,
+# which is what keeps that header alive on Cloudflare Workers.
 
 RANGES = {
     "6mo": {"range": "6mo", "interval": "1d", "label": "6 months"},
@@ -95,33 +87,34 @@ def _parse_chart(payload: dict) -> dict:
     }
 
 
-def fetch_chart(symbol: str, range_key: str = DEFAULT_RANGE) -> dict:
+async def fetch_chart(symbol: str, range_key: str = DEFAULT_RANGE) -> dict:
     """Fetch and parse, bypassing the cache. Callers normally want get_chart()."""
     symbol = normalise_symbol(symbol)
     if range_key not in RANGES:
         range_key = DEFAULT_RANGE
     spec = RANGES[range_key]
     try:
-        response = httpx.get(
+        response = await fetching.get(
             CHART_URL.format(symbol=symbol),
             params={"range": spec["range"], "interval": spec["interval"]},
-            headers=_HEADERS,
             timeout=20.0,
-            follow_redirects=True,
         )
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code == 404:
-            raise MarketError(f"No price data found for {symbol}.") from exc
-        raise MarketError(
-            f"The price endpoint returned HTTP {exc.response.status_code} for {symbol}."
-        ) from exc
-    except httpx.HTTPError as exc:
+    except fetching.FetchError as exc:
         raise MarketError(f"Could not reach the price endpoint: {exc}") from exc
-    return _parse_chart(response.json())
+
+    if response.status_code == 404:
+        raise MarketError(f"No price data found for {symbol}.")
+    if not response.ok:
+        raise MarketError(
+            f"The price endpoint returned HTTP {response.status_code} for {symbol}."
+        )
+    try:
+        return _parse_chart(response.json())
+    except ValueError as exc:
+        raise MarketError("The price endpoint returned invalid JSON.") from exc
 
 
-def get_chart(symbol: str, range_key: str = DEFAULT_RANGE, force: bool = False) -> dict:
+async def get_chart(symbol: str, range_key: str = DEFAULT_RANGE, force: bool = False) -> dict:
     """Cached fetch. Serves from the DB while the cached copy is under 15 minutes old.
 
     On a fetch failure with a stale copy available, the stale copy is returned
@@ -132,7 +125,7 @@ def get_chart(symbol: str, range_key: str = DEFAULT_RANGE, force: bool = False) 
     if range_key not in RANGES:
         range_key = DEFAULT_RANGE
 
-    cached = db.get_cached_price(symbol, range_key)
+    cached = await db.get_cached_price(symbol, range_key)
     now = dt.datetime.now(dt.timezone.utc)
 
     if cached and not force:
@@ -141,14 +134,14 @@ def get_chart(symbol: str, range_key: str = DEFAULT_RANGE, force: bool = False) 
             return _decorate(payload, fetched_at, now, stale=False)
 
     try:
-        payload = fetch_chart(symbol, range_key)
+        payload = await fetch_chart(symbol, range_key)
     except MarketError:
         if cached:
             payload, fetched_at = cached
             return _decorate(payload, fetched_at, now, stale=True)
         raise
 
-    fetched_at = db.put_cached_price(symbol, range_key, payload)
+    fetched_at = await db.put_cached_price(symbol, range_key, payload)
     return _decorate(payload, fetched_at, now, stale=False)
 
 
@@ -180,14 +173,14 @@ def closes(payload: dict) -> list:
     return [bar["close"] for bar in payload.get("bars", [])]
 
 
-def close_on_or_before(symbol: str, target: dt.date) -> float:
+async def close_on_or_before(symbol: str, target: dt.date) -> float:
     """The close on `target`, or the most recent one before it.
 
     Used at settlement: an expiry can fall on a holiday, and an option is settled
     against the last traded price, so walking backwards is correct rather than a
     convenience. Uses the 1-year window, which covers any realistic expiry.
     """
-    payload = get_chart(symbol, "1y")
+    payload = await get_chart(symbol, "1y")
     candidates = [b for b in payload["bars"] if b["date"] <= target.isoformat()]
     if not candidates:
         raise MarketError(
