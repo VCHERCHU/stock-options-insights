@@ -5,6 +5,17 @@
   "compatibility_date": "2026-08-26",
   "compatibility_flags": ["python_workers"],
   "observability": { "enabled": true },
+
+  // The two daily jobs. The expressions are duplicated in app/jobs.py, which
+  // dispatches on whichever one fired and raises if it does not recognise it -
+  // so an edit here that is not mirrored there fails loudly in the Cron
+  // Triggers dashboard rather than quietly settling nothing.
+  "triggers": {
+    "crons": [
+      "0 6 * * *",   // refresh the earnings calendar
+      "20 6 * * *"   // settle contracts whose expiry has passed
+    ]
+  },
   "d1_databases": [
     {
       // src/worker.py reads env.DB, so the binding name stays "DB" even though

@@ -132,7 +132,7 @@ def realised_net(strike: float, premium: float, settle_price, contracts: int = 1
     premium twice - which is the bug this function exists to stop coming back.
     Unassigned, the premium is the whole result.
 
-    This is the only place the quantity is derived in Python. `scripts/settle.py`
+    This is the only place the quantity is derived in Python. `app/jobs.py`
     and the scoreboard SQL in db.py must agree with it.
     """
     if contracts < 1:

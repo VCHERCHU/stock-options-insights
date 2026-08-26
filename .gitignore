@@ -1,6 +1,7 @@
 # secrets
 .env
 .dev.vars
+seed.sql
 
 # database
 *.db

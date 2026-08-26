@@ -7,6 +7,9 @@ This is what makes the scoreboard mean anything: the outcome is read off the
 market, not entered by the Guru who made the call. An expiry falling on a holiday
 is settled against the last close on or before that date, which is how the option
 itself would settle.
+
+The rule itself lives in app/jobs.py, because the deployed Worker runs it on a
+Cron Trigger against D1 and the two must not drift.
 """
 
 from __future__ import annotations
@@ -25,40 +28,7 @@ from app import config  # noqa: E402
 
 config.load_env()
 
-from app import db, market, metrics  # noqa: E402
-
-
-async def settle_one(rec, dry_run: bool = False) -> str:
-    expiry = dt.date.fromisoformat(rec["expiry"])
-    symbol = rec["symbol"]
-    try:
-        close = await market.close_on_or_before(symbol, expiry)
-    except market.MarketError as exc:
-        return f"  #{rec['id']:<4} {symbol:6} SKIPPED - {exc}"
-
-    # A put finishing at or above the strike expires worthless; below it, assigned.
-    status = "expired_otm" if close >= rec["strike"] else "assigned"
-    # One shared definition of the net, so this script cannot drift from the
-    # scoreboard and the per-call outcome panel. Expired worthless, the net *is*
-    # the premium kept.
-    net = metrics.realised_net(
-        rec["strike"], rec["premium"], close, rec["contracts"],
-        assigned=status == "assigned",
-    )
-
-    if status == "assigned":
-        detail = f"assigned, close {close:.2f} < strike {rec['strike']:.2f}, net {net:+,.2f}"
-    else:
-        detail = f"expired worthless, close {close:.2f} >= strike {rec['strike']:.2f}, kept {net:,.2f}"
-
-    if dry_run:
-        return f"  #{rec['id']:<4} {symbol:6} WOULD {status:12} {detail}"
-
-    try:
-        await db.settle_recommendation(rec["id"], close, status)
-    except ValueError as exc:
-        return f"  #{rec['id']:<4} {symbol:6} SKIPPED - {exc}"
-    return f"  #{rec['id']:<4} {symbol:6} {status:12} {detail}"
+from app import db, jobs  # noqa: E402
 
 
 async def main() -> int:
@@ -74,17 +44,9 @@ async def main() -> int:
     await db.init_db()
     asof = dt.date.fromisoformat(args.asof) if args.asof else dt.date.today()
 
-    due = await db.list_due_for_settlement(asof)
-    if not due:
-        print(f"Nothing to settle as of {asof.isoformat()}.")
-        return 0
-
-    print(f"Settling {len(due)} contract(s) expired before {asof.isoformat()}:")
-    for rec in due:
-        print(await settle_one(rec, dry_run=args.dry_run))
-
-    if args.dry_run:
-        print("\nDry run - nothing was written.")
+    summary = await jobs.settle_due(asof, dry_run=args.dry_run)
+    for line in summary["lines"]:
+        print(line)
     return 0
 
 

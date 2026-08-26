@@ -48,7 +48,7 @@ and the AI panel says it is unconfigured.
 .venv/Scripts/python -m unittest discover -s tests
 ```
 
-105 tests, stdlib `unittest`, no network. The metrics tests assert hand-computed
+155 tests, stdlib `unittest`, no network. The metrics tests assert hand-computed
 values (with the arithmetic written out in comments) rather than whatever the code
 happens to return.
 
@@ -57,7 +57,7 @@ happens to return.
 | # | Feature | Where |
 | --- | --- | --- |
 | 1 | Price and chart history, refreshed at most every 15 minutes | `app/market.py`, `app/charting.py`, `/chart` |
-| 2 | Guru posts a strike + premium; auto-scored at expiry | `app/main.py`, `scripts/settle.py`, `/new`, `/r/{id}` |
+| 2 | Guru posts a strike + premium; auto-scored at expiry | `app/main.py`, `app/jobs.py`, `/new`, `/r/{id}` |
 | 3 | AI review of whether the strike and premium are advantageous | `app/metrics.py`, `app/insight.py` |
 
 ## How it is put together
@@ -76,14 +76,17 @@ src/
     metrics.py      the maths - pure functions, no I/O
     charting.py     close series -> SVG geometry
     insight.py      metrics -> Claude -> cached verdict
+    jobs.py         the two daily jobs, shared by the scripts and the crons
     config.py       .env loader (30 lines, no dependency)
     templates/      including app_css.html - see "Two Workers quirks" below
 migrations/
   0001_init.sql     the schema, shared by SQLite and D1
 scripts/
-  seed.py             create a Guru and a Fellow
+  seed.py             create a Guru and a Fellow (--sql emits SQL for remote D1)
   settle.py           settle expired contracts against the market close
   refresh_earnings.py backfill the earnings calendar (run daily)
+.github/workflows/
+  deploy.yml          test, apply D1 migrations, publish - on push to main
 ```
 
 The app package lives under `src/` because the Cloudflare bundler only ships files
@@ -154,6 +157,10 @@ market data, no multi-leg strategies, no backtesting, no payments.
 The app runs on Cloudflare Workers (Python, still beta) with D1 for storage. The
 same code runs locally on SQLite - see `app/backend.py`.
 
+`pywrangler` needs `uv` 0.12.3 or newer, and resolves the Emscripten wheels from
+`index.pyodide.org` at build time, so the machine doing the deploy needs outbound
+access to it as well as to `api.cloudflare.com`.
+
 ```bash
 # one-off: authenticate, create the database, set secrets
 npx wrangler login
@@ -162,9 +169,38 @@ npx wrangler d1 migrations apply DB --remote
 npx wrangler secret put SESSION_SECRET            # python -c "import secrets; print(secrets.token_urlsafe(48))"
 npx wrangler secret put ANTHROPIC_API_KEY
 
+# one-off: the first Guru. There is no signup route - a Guru is not something
+# you self-declare - so the account is inserted directly. Passwords go to the
+# terminal, only their scrypt hashes go into the file.
+uv run python scripts/seed.py --sql > seed.sql
+npx wrangler d1 execute DB --remote --file seed.sql
+rm seed.sql
+
 # deploy
 uv run pywrangler deploy
 ```
+
+Then log in as the Guru at the `*.workers.dev` URL the deploy prints, and check
+`/healthz` reports `"backend": "d1"`.
+
+Worker secrets survive a deploy, so `wrangler secret put` is genuinely one-off.
+Without `ANTHROPIC_API_KEY` everything still works and the AI panel says it is
+unconfigured, so it can wait.
+
+### Deploying from CI
+
+`.github/workflows/deploy.yml` runs the suite, applies any new D1 migrations and
+publishes, on every push to `main` that touches the app. It needs one repository
+secret - Settings -> Secrets and variables -> Actions:
+
+| Secret | What |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | An "Edit Cloudflare Workers" token with `D1:Edit` added, so migrations can apply |
+
+The Worker's own secrets are not passed through CI: they live on the Worker and a
+deploy leaves them alone, so the token is the only credential GitHub ever holds.
+Migrations run before the upload, so the new code never meets the old schema, and
+a `concurrency` group keeps two pushes from racing to publish.
 
 Local Worker development, against a local D1:
 
@@ -205,10 +241,40 @@ Against a local D1, with live upstream data: chart renders with a delayed-quote
 label, a Fellow POSTing to `/recommendations` gets 403, a Guru's call persists and
 round-trips, comments persist, and the board, history and scoreboard all render.
 
+The Cron Triggers are the exception. Both jobs are covered by tests against
+SQLite, and the dispatch table is asserted to match `wrangler.jsonc`, but neither
+has yet been fired inside a real Worker - `scheduled` reaching `jobs.run_cron`
+with `controller.cron` is the one link the suite cannot exercise. Fire each with
+`/__scheduled` above after the first deploy, then check the run in the Cron
+Triggers dashboard.
+
 ### Scheduled work
 
-`scripts/refresh_earnings.py` and `scripts/settle.py` still need to run daily.
-They are plain Python against the local SQLite path; running them against D1 means
-either a Cron Trigger in the Worker or `wrangler d1 execute --remote`. Not wired up
-yet - the earnings answer degrades to "could not confirm" until it is, which is
-the honest failure mode rather than a wrong one.
+Two Cron Triggers, declared in `wrangler.jsonc` and dispatched by
+`app/jobs.py`:
+
+| Cron (UTC) | Job | Why then |
+| --- | --- | --- |
+| `0 6 * * *` | Refresh the earnings calendar | Ahead of the US session, so the day's board answers `yes`/`no` rather than `unknown` |
+| `20 6 * * *` | Settle expired contracts | Settlement is `expiry < today`, so the close it reads is yesterday's and final |
+
+The jobs themselves live in `app/jobs.py` rather than in the scripts, because
+`scripts/settle.py` and the Worker's cron have to apply the same settlement rule.
+A rule that differed between a laptop and the deployed cron would corrupt the
+scoreboard silently, which is the one thing this app cannot tolerate.
+
+Cloudflare hands the `scheduled` handler nothing but the cron expression that
+fired, so `wrangler.jsonc` and `jobs.py` have to agree on those strings. An
+unrecognised expression raises rather than returning quietly - a failed run is
+visible in the Cron Triggers dashboard, a silent no-op is not - and a test
+asserts the two files still match.
+
+To fire one by hand, `wrangler dev` exposes a `/__scheduled` endpoint under its
+`--test-scheduled` flag:
+
+```bash
+uv run pywrangler dev --port 8799 --test-scheduled
+curl "http://127.0.0.1:8799/__scheduled?cron=20+6+*+*+*"
+```
+
+The scripts still work unchanged against the local SQLite database.
