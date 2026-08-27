@@ -5,7 +5,8 @@
 
 Run this daily. Until a calendar day has actually been fetched, every contract
 spanning it answers "unknown" rather than "no earnings" - which is correct, but
-less useful than knowing.
+less useful than knowing. The deployed Worker runs the same job on a Cron
+Trigger; see app/jobs.py.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from app import config  # noqa: E402
 
 config.load_env()
 
-from app import db, earnings  # noqa: E402
+from app import db, earnings, jobs  # noqa: E402
 
 
 async def main() -> int:
@@ -33,16 +34,9 @@ async def main() -> int:
     args = parser.parse_args()
 
     await db.init_db()
-    today = dt.date.today()
-    print(f"Fetching the earnings calendar for the next {args.days} days from {today}...")
-
-    summary = await earnings.backfill(today, args.days)
-
-    print(f"  days fetched      : {summary['days_fetched']}")
-    print(f"  company rows      : {summary['rows_stored']}")
-    print(f"  days unavailable  : {summary['days_unavailable']}")
-    for err in summary["errors"]:
-        print(f"  error: {err}")
+    summary = await jobs.refresh_earnings(dt.date.today(), args.days)
+    for line in summary["lines"]:
+        print(line)
 
     if summary["days_unavailable"]:
         print(
