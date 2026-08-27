@@ -507,6 +507,17 @@ class TestSettledOutcome(RouteTestCase):
         self.assertIn("-$300.00", response.text)
         self.assertNotIn("-$100.00", response.text, "that is the double-counted net")
 
+    def test_scoreboard_kept_column_is_not_labelled_as_money(self):
+        # "kept" is a count of expired-worthless calls (it also feeds the Hit
+        # rate column as kept / settled), not a dollar amount. A header that
+        # says "premium" next to an unformatted count reads as a bug: a Guru
+        # with 1 winning call out of 1 would show "Kept premium: 1" beside an
+        # actual "Premium collected: $200.00".
+        self.settled(105.0, status="expired_otm")
+        response = self.client.get("/scoreboard")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("Kept premium", response.text)
+
     def test_outcome_panel_renders_the_corrected_net(self):
         rec_id = self.settled(95.0)
         response = self.client.get(f"/r/{rec_id}")
