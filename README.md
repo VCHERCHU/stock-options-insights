@@ -196,6 +196,11 @@ secret - Settings -> Secrets and variables -> Actions:
 | Secret | What |
 | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | An "Edit Cloudflare Workers" token with `D1:Edit` added, so migrations can apply |
+| `CLOUDFLARE_ACCOUNT_ID` | Optional. Only needed if the token can see more than one account, since wrangler then cannot infer which to publish to |
+
+The account id is a secret rather than `account_id` in `wrangler.jsonc` because
+this repository is public. An unset secret expands to an empty string, which
+wrangler reads as absent, so omitting it costs nothing.
 
 The Worker's own secrets are not passed through CI: they live on the Worker and a
 deploy leaves them alone, so the token is the only credential GitHub ever holds.
